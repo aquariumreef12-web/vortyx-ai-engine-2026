@@ -3715,7 +3715,7 @@ async function syncVortyxCampaignModule(env, moduleKey, chatId) {
     if (row.status === "cancelled" || !row.message_id) continue;
     const rawId = String(row.event_id).slice(moduleKey.length + 1);
     const previousText = String(row.content_hash || "");
-    const previousTitle = previousText.match(/🏆\\s*(.+)/)?.[1]?.trim() || "Activitate VORTYX";
+    const previousTitle = previousText.match(/🏆\s*(.+)/)?.[1]?.trim() || "Activitate VORTYX";
     await syncOne({ id: rawId, name: previousTitle, status: "Anulată" }, true);
   }
   return results;
