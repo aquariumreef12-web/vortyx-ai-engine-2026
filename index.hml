@@ -3880,11 +3880,15 @@ function vxRandomToken(bytes = 24) {
 }
 async function vxFindActiveCreator(env, username) {
   const rows = await supabaseRequest(env,
-    "creators?select=id,tiktok_username,status,is_archived&status=in.%28activ%2Cactive%29&or=%28is_archived.is.null%2Cis_archived.eq.false%29&limit=1000");
+    "creators?select=id,tiktok_username,status,is_archived,import_metadata&limit=1000");
   const target = vxNormalizeTikTokUsername(username);
-  return (Array.isArray(rows) ? rows : []).find(row =>
-    vxNormalizeTikTokUsername(row.tiktok_username) === target
-  ) || null;
+  return (Array.isArray(rows) ? rows : []).find(row => {
+    if (row.is_archived === true) return false;
+    const backstageStatus = String(row.import_metadata?.backstage_status || "").trim().toLowerCase();
+    const effectiveStatus = backstageStatus || String(row.status || "").trim().toLowerCase();
+    return vxNormalizeTikTokUsername(row.tiktok_username) === target &&
+      ["activ", "active"].includes(effectiveStatus);
+  }) || null;
 }
 async function vxCreatorAccessRecord(env, username) {
   const rows = await supabaseRequest(env,
