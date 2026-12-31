@@ -4421,7 +4421,17 @@ export default {
       const usage = await vxReserveCreatorAiUsage(env, creatorAiIdentity.tiktok_username, "photo");
       if (!usage.ok) return json({ok:false,error:usage.error},usage.status);
       try {
-        const result = await env.AI.run("@cf/black-forest-labs/flux-1-schnell", {prompt,steps:4});
+        const form = new FormData();
+        form.append("prompt", prompt);
+        form.append("width", "1024");
+        form.append("height", "1024");
+        const formResponse = new Response(form);
+        const result = await env.AI.run("@cf/black-forest-labs/flux-2-klein-4b", {
+          multipart: {
+            body: formResponse.body,
+            contentType: formResponse.headers.get("content-type")
+          }
+        });
         if (typeof result?.image !== "string" || !result.image) throw new Error("Empty image");
         await vxFinishCreatorAiUsage(env, usage.id, "completed");
         return json({ok:true,version:"vortyx-photo-2",image:"data:image/jpeg;base64,"+result.image});
