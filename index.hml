@@ -163,7 +163,7 @@ async function supabaseRequest(env, table, options = {}) {
 
 
 
-  if (!["creators", "matches", "telegram_access", "profiles", "vortyx_agency_modules", "vortyx_campaign_publications"].includes(tableName)) {
+  if (!["creators", "matches", "telegram_access", "profiles", "vortyx_agency_modules", "vortyx_campaign_publications", "creator_ai_access"].includes(tableName)) {
 
     throw new Error("Table not allowed.");
 
@@ -3863,6 +3863,116 @@ async function getPublicVortyxCampaigns(env) {
   return output.slice(0,30);
 }
 
+
+/* VORTYX CREATOR AI ACCESS — TikTok username membership + manual bio proof */
+function vxNormalizeTikTokUsername(value) {
+  return String(value || "").trim().replace(/^@+/, "").toLowerCase();
+}
+async function vxSha256(value) {
+  const bytes = new TextEncoder().encode(String(value));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
+}
+function vxRandomToken(bytes = 24) {
+  const data = new Uint8Array(bytes);
+  crypto.getRandomValues(data);
+  return Array.from(data, b => b.toString(16).padStart(2, "0")).join("");
+}
+async function vxFindActiveCreator(env, username) {
+  const rows = await supabaseRequest(env,
+    "creators?select=id,tiktok_username,status,is_archived&status=in.%28activ%2Cactive%29&or=%28is_archived.is.null%2Cis_archived.eq.false%29&limit=1000");
+  const target = vxNormalizeTikTokUsername(username);
+  return (Array.isArray(rows) ? rows : []).find(row =>
+    vxNormalizeTikTokUsername(row.tiktok_username) === target
+  ) || null;
+}
+async function vxCreatorAccessRecord(env, username) {
+  const rows = await supabaseRequest(env,
+    "creator_ai_access?select=*&tiktok_username=eq." + encodeURIComponent(username) + "&limit=1");
+  return Array.isArray(rows) ? rows[0] || null : null;
+}
+async function vxCreatorAiAuthorized(request, env) {
+  const token = String(request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
+  if (!token || token.length < 32) return false;
+  const tokenHash = await vxSha256(token);
+  const rows = await supabaseRequest(env,
+    "creator_ai_access?select=tiktok_username,status,token_expires_at&token_hash=eq." + tokenHash + "&status=eq.approved&limit=1");
+  const record = Array.isArray(rows) ? rows[0] : null;
+  if (!record || !record.token_expires_at || Date.parse(record.token_expires_at) <= Date.now()) return false;
+  const creator = await vxFindActiveCreator(env, record.tiktok_username);
+  return Boolean(creator);
+}
+async function vxCreatorAiAccessRoute(request, env, path) {
+  if (request.method !== "POST") return json({ ok: false, error: "Method not allowed." }, 405);
+  const body = await readJson(request);
+  const username = vxNormalizeTikTokUsername(body.username);
+  if (!/^[a-z0-9._]{2,24}$/.test(username)) {
+    return json({ ok: false, error: "Introdu un username TikTok valid, fără @." }, 400);
+  }
+  try {
+    const creator = await vxFindActiveCreator(env, username);
+    if (!creator) return json({ ok: false, error: "Username-ul nu apare ca activ în registrul VORTYX. Contactează administratorul agenției." }, 403);
+    const existing = await vxCreatorAccessRecord(env, username);
+    if (path === "/api/creator-ai/request") {
+      if (existing?.status === "approved") {
+        return json({ ok: true, status: "approved", message: "Profilul este deja aprobat. Dacă nu mai ai PIN-ul de activare, cere resetarea accesului administratorului." });
+      }
+      if (existing?.requested_at && Date.now() - Date.parse(existing.requested_at) < 60_000) {
+        return json({ ok: false, error: "Așteaptă un minut înainte de a solicita un cod nou." }, 429);
+      }
+      const code = "VORTYX-" + vxRandomToken(4).toUpperCase();
+      const pin = vxRandomToken(5).slice(0, 10).toUpperCase();
+      await supabaseRequest(env, "creator_ai_access?on_conflict=tiktok_username", {
+        method: "POST",
+        prefer: "resolution=merge-duplicates,return=representation",
+        body: {
+          tiktok_username: username, creator_id: creator.id, status: "pending_verification",
+          verification_code: code, verification_code_hash: await vxSha256(code),
+          activation_secret_hash: await vxSha256(pin),
+          verification_expires_at: new Date(Date.now() + 7 * 86400000).toISOString(),
+          token_hash: null, token_expires_at: null, verified_at: null, approved_at: null,
+          approved_by: null, requested_at: new Date().toISOString(), updated_at: new Date().toISOString()
+        }
+      });
+      return json({ ok: true, status: "pending_verification", username, verification_code: code, activation_pin: pin,
+        message: "Adaugă codul de verificare în bio-ul TikTok. Păstrează PIN-ul privat. După aceea apasă «Am adăugat codul»." });
+    }
+    if (path === "/api/creator-ai/submit") {
+      if (!existing || existing.status !== "pending_verification" ||
+          !existing.verification_expires_at || Date.parse(existing.verification_expires_at) <= Date.now()) {
+        return json({ ok: false, error: "Cererea sau codul a expirat. Solicită un cod nou." }, 410);
+      }
+      const suppliedHash = await vxSha256(String(body.code || "").trim().toUpperCase());
+      if (!existing.verification_code_hash || suppliedHash !== existing.verification_code_hash) {
+        return json({ ok: false, error: "Codul nu corespunde cererii." }, 401);
+      }
+      await supabaseRequest(env, "creator_ai_access?tiktok_username=eq." + encodeURIComponent(username), {
+        method: "PATCH", body: { status: "pending_admin", verified_at: new Date().toISOString(), updated_at: new Date().toISOString() }
+      });
+      return json({ ok: true, status: "pending_admin", message: "Cererea a ajuns la administrator pentru verificarea bio-ului TikTok." });
+    }
+    if (path === "/api/creator-ai/activate") {
+      if (!existing || existing.status !== "approved") return json({ ok: false, error: "Accesul nu este încă aprobat de administrator." }, 403);
+      if (!existing.verification_expires_at || Date.parse(existing.verification_expires_at) <= Date.now()) {
+        return json({ ok: false, error: "PIN-ul a expirat. Cere administratorului resetarea accesului." }, 410);
+      }
+      const pinHash = await vxSha256(String(body.pin || "").trim().toUpperCase());
+      if (!existing.activation_secret_hash || pinHash !== existing.activation_secret_hash) {
+        return json({ ok: false, error: "PIN incorect." }, 401);
+      }
+      const token = vxRandomToken(32);
+      await supabaseRequest(env, "creator_ai_access?tiktok_username=eq." + encodeURIComponent(username), {
+        method: "PATCH", body: { token_hash: await vxSha256(token), token_expires_at: new Date(Date.now() + 30 * 86400000).toISOString(), updated_at: new Date().toISOString() }
+      });
+      return json({ ok: true, access_token: token, expires_in_days: 30, message: "Acces activ pentru 30 de zile. Codul din bio poate fi eliminat." });
+    }
+    return json({ ok: false, error: "Not found." }, 404);
+  } catch (error) {
+    console.error("Creator AI access error:", error.message);
+    return json({ ok: false, error: "Nu am putut verifica accesul momentan. Încearcă din nou." }, 503);
+  }
+}
+
 export default {
 
   async scheduled(controller, env, ctx) {
@@ -4254,10 +4364,15 @@ export default {
       return json({ ok: false, error: "Method not allowed." }, 405);
     }
 
+    if (path === "/api/creator-ai/request" || path === "/api/creator-ai/submit" || path === "/api/creator-ai/activate") {
+      return await vxCreatorAiAccessRoute(request, env, path);
+    }
+
     /* CLOUDFLARE WORKERS AI IMAGE STUDIO: @cf/black-forest-labs/flux-2-klein-4b */
     if (path === "/api/image-create") {
       if (request.method === "GET") return json({ok:true,version:"vortyx-photo-2",available:Boolean(env.AI)});
       if (request.method !== "POST") return json({ok:false,error:"Method not allowed."},405);
+      if (!(await vxCreatorAiAuthorized(request, env))) return json({ok:false,error:"Acces VORTYX Creator AI necesar. Verifică username-ul TikTok și aprobarea agenției."},403);
       const body = await readJson(request);
       const prompt = String(body?.prompt || "").trim();
       if (!prompt || prompt.length > 1500) return json({ok:false,error:"Descrie imaginea (maximum 1500 caractere)."},400);
@@ -4345,6 +4460,7 @@ export default {
       if (method !== "POST") {
         return json({ ok: false, error: "Method not allowed." }, 405);
       }
+      if (!(await vxCreatorAiAuthorized(request, env))) return json({ ok: false, error: "Acces VORTYX Creator AI necesar. Verifică username-ul TikTok și aprobarea agenției." }, 403);
 
       const apiKey = String(env.AGNES_API_KEY || "").trim();
       if (!apiKey) {
@@ -4410,10 +4526,6 @@ export default {
           ...(requestBody ? { body: requestBody } : {})
         });
         const responseText = await response.text();
-        return new Response(responseText || "{}", {
-          status: response.status,
-          headers: CORS_HEADERS
-        });
         let providerData;
         try {
           providerData = responseText ? JSON.parse(responseText) : {};
