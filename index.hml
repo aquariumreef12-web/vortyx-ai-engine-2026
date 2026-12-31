@@ -3644,6 +3644,7 @@ async function syncVortyxCampaignModule(env, moduleKey, chatId) {
     const cancelled = removed || /anulat|cancelled|canceled|cancelat|retras/.test(statusText);
     let text = vortyxCampaignText(item, moduleKey, cancelled, removed);
     let row = byId.get(eventKey);
+    const existedBefore = Boolean(row);
 
     if (!row && cancelled) { results.skipped++; return; }
     if (row && row.content_hash === text && row.status === (cancelled ? "cancelled" : "published")) {
@@ -3669,7 +3670,7 @@ async function syncVortyxCampaignModule(env, moduleKey, chatId) {
         results.updated++;
       } else {
         const pendingAge = row?.updated_at ? Date.now() - new Date(row.updated_at).getTime() : Infinity;
-        if (row?.status === "pending" && pendingAge >= 0 && pendingAge < 5 * 60 * 1000) {
+        if (existedBefore && row?.status === "pending" && pendingAge >= 0 && pendingAge < 5 * 60 * 1000) {
           results.skipped++;
           return;
         }
