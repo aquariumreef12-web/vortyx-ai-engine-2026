@@ -3879,6 +3879,21 @@ export default {
 
     const method = request.method.toUpperCase();
 
+    if(path==="/api/public-creator-birthdays"){
+      if(method!=="GET")return json({ok:false,error:"Method not allowed."},405);
+      try{
+        const parts=new Intl.DateTimeFormat("en-GB",{timeZone:"Europe/Bucharest",month:"numeric",day:"numeric"}).formatToParts(new Date());
+        const month=Number(parts.find(p=>p.type==="month")?.value),day=Number(parts.find(p=>p.type==="day")?.value);
+        const rows=await supabaseRequest(env,"vortyx_agency_modules?select=module_key,payload&module_key=like.public_creator_birthday%3A*");
+        const birthdays=(Array.isArray(rows)?rows:[]).filter(r=>String(r.module_key||"").startsWith("public_creator_birthday:"))
+          .map(r=>r.payload).filter(p=>p&&p.enabled===true&&Number(p.month)===month&&Number(p.day)===day)
+          .map(p=>({name:String(p.name||"").slice(0,80),username:String(p.username||"").slice(0,40),
+            clips:(Array.isArray(p.clips)?p.clips:[]).filter(x=>typeof x==="string"&&x.length<300).slice(0,3),
+            message:String(p.message||"").slice(0,500)})).filter(p=>p.name);
+        return json({ok:true,birthdays,month,day});
+      }catch(error){console.error("Birthday feed unavailable:",error.message);return json({ok:false,error:"Birthday feed unavailable."},503);}
+    }
+
     if(path==="/api/public-campaigns"){
       if(method!=="GET")return json({ok:false,error:"Method not allowed."},405);
       try{return json({ok:true,campaigns:await getPublicVortyxCampaigns(env)});}
