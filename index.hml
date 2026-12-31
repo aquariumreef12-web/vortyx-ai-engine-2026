@@ -3914,6 +3914,9 @@ async function vxCreatorAiAccessRoute(request, env, path) {
     if (!creator) return json({ ok: false, error: "Username-ul nu apare ca activ în registrul VORTYX. Contactează administratorul agenției." }, 403);
     const existing = await vxCreatorAccessRecord(env, username);
     if (path === "/api/creator-ai/request") {
+      if (existing?.status === "pending_admin") {
+        return json({ ok: true, status: "pending_admin", message: "Solicitarea este deja la administrator pentru verificarea profilului. Nu solicita un cod nou." });
+      }
       if (existing?.status === "approved") {
         return json({ ok: true, status: "approved", message: "Profilul este deja aprobat. Dacă nu mai ai PIN-ul de activare, cere resetarea accesului administratorului." });
       }
