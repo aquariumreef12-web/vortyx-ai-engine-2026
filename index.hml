@@ -3583,9 +3583,16 @@ async function publishDailyGroupActivity(env, dateKey, hour) {
    corresponding Telegram forum message. Publication rows prevent duplicates. */
 function vortyxCampaignText(item, moduleKey, cancelled = false, removed = false) {
   const title = String(item?.name || item?.title || "Activitate VORTYX").trim().slice(0, 180);
-  const start = String(item?.start || item?.date || item?.startDate || "").trim();
-  const end = String(item?.end || item?.endDate || "").trim();
-  const rules = String(item?.rules || item?.description || item?.details || "").trim();
+  const startRaw = String(item?.start || item?.date || item?.startDate || item?.startsAt || "").trim();
+  const endRaw = String(item?.end || item?.endDate || item?.endsAt || "").trim();
+  const formatDate = value => {
+    if (!value) return "";
+    const parsed = new Date(value);
+    return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString("ro-RO", { timeZone: String(env?.VORTYX_TIMEZONE || "Europe/Bucharest") });
+  };
+  const start = formatDate(startRaw);
+  const end = formatDate(endRaw);
+  const rules = String(item?.rules || item?.description || item?.details || item?.notes || "").trim();
   const status = String(item?.status || "").trim();
   const isGaming = moduleKey === "competitions";
   const lines = [
@@ -3599,6 +3606,8 @@ function vortyxCampaignText(item, moduleKey, cancelled = false, removed = false)
     const metric = item.goalMetric === "liveDays" ? "zile LIVE" : item.goalMetric === "activeCreators" ? "creatori activi" : "diamante";
     lines.push("🎯 Obiectiv: " + Number(item.goalTarget).toLocaleString("ro-RO") + " " + metric);
   }
+  if (item?.creatorName) lines.push("👤 Creator: " + String(item.creatorName).slice(0, 100));
+  if (item?.type) lines.push("📂 Tip: " + String(item.type).slice(0, 80));
   if (rules) lines.push("", "📌 Detalii și reguli:", rules.slice(0, 1800));
   if (removed) lines.push("", "Acest element a fost eliminat din calendarul aplicației.");
   else if (status && !cancelled) lines.push("", "Status: " + status);
