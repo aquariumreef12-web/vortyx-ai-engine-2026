@@ -3894,6 +3894,17 @@ export default {
       }catch(error){console.error("Birthday feed unavailable:",error.message);return json({ok:false,error:"Birthday feed unavailable."},503);}
     }
 
+    if(path==="/api/public-creator-birthdays/upcoming"){
+      if(method!=="GET")return json({ok:false,error:"Method not allowed."},405);
+      try{
+        const parts=new Intl.DateTimeFormat("en-GB",{timeZone:"Europe/Bucharest",year:"numeric",month:"numeric",day:"numeric"}).formatToParts(new Date());
+        const part=k=>Number(parts.find(p=>p.type===k)?.value),year=part("year"),month=part("month"),day=part("day"),today=Date.UTC(year,month-1,day),dayMs=86400000;
+        const rows=await supabaseRequest(env,"vortyx_agency_modules?select=module_key,payload&module_key=like.public_creator_birthday%3A*");
+        const birthdays=(Array.isArray(rows)?rows:[]).filter(r=>String(r.module_key||"").startsWith("public_creator_birthday:")).map(r=>r.payload).filter(p=>p&&p.enabled===true&&Number(p.month)>=1&&Number(p.month)<=12&&Number(p.day)>=1&&Number(p.day)<=31&&String(p.name||"").trim()).map(p=>{let date=Date.UTC(year,Number(p.month)-1,Number(p.day));if(date<today)date=Date.UTC(year+1,Number(p.month)-1,Number(p.day));return {name:String(p.name||"").slice(0,80),username:String(p.username||"").slice(0,40),month:Number(p.month),day:Number(p.day),daysUntil:Math.round((date-today)/dayMs),message:String(p.message||"").slice(0,500)};}).filter(p=>p.daysUntil<=30).sort((a,b)=>a.daysUntil-b.daysUntil);
+        return json({ok:true,birthdays});
+      }catch(error){console.error("Upcoming birthday feed unavailable:",error.message);return json({ok:false,error:"Birthday feed unavailable."},503);}
+    }
+
     if(path==="/api/public-campaigns"){
       if(method!=="GET")return json({ok:false,error:"Method not allowed."},405);
       try{return json({ok:true,campaigns:await getPublicVortyxCampaigns(env)});}
