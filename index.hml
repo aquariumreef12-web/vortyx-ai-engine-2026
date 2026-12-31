@@ -163,7 +163,7 @@ async function supabaseRequest(env, table, options = {}) {
 
 
 
-  if (!["creators", "matches", "telegram_access", "profiles"].includes(tableName)) {
+  if (!["creators", "matches", "telegram_access", "profiles", "vortyx_agency_modules", "vortyx_campaign_publications"].includes(tableName)) {
 
     throw new Error("Table not allowed.");
 
@@ -3577,9 +3577,171 @@ async function publishDailyGroupActivity(env, dateKey, hour) {
   return { sent: true, hour };
 }
 
+
+/* VORTYX CAMPAIGN + EVENT SYNC
+   Reads the shared app modules from Supabase and publishes/edits the
+   corresponding Telegram forum message. Publication rows prevent duplicates. */
+function vortyxCampaignText(item, moduleKey, cancelled = false, removed = false) {
+  const title = String(item?.name || item?.title || "Activitate VORTYX").trim().slice(0, 180);
+  const start = String(item?.start || item?.date || item?.startDate || "").trim();
+  const end = String(item?.end || item?.endDate || "").trim();
+  const rules = String(item?.rules || item?.description || item?.details || "").trim();
+  const status = String(item?.status || "").trim();
+  const isGaming = moduleKey === "competitions";
+  const lines = [
+    cancelled ? "❌ CAMPANIE ANULATĂ / ÎNCHISĂ" : (isGaming ? "🎮 VORTYX GAMING · CAMPANIE" : "📅 VORTYX AGENCY · EVENIMENT"),
+    "",
+    "🏆 " + title
+  ];
+  if (start) lines.push("📆 Începe: " + start);
+  if (end) lines.push("🏁 Se încheie: " + end);
+  if (item?.goalTarget) {
+    const metric = item.goalMetric === "liveDays" ? "zile LIVE" : item.goalMetric === "activeCreators" ? "creatori activi" : "diamante";
+    lines.push("🎯 Obiectiv: " + Number(item.goalTarget).toLocaleString("ro-RO") + " " + metric);
+  }
+  if (rules) lines.push("", "📌 Detalii și reguli:", rules.slice(0, 1800));
+  if (removed) lines.push("", "Acest element a fost eliminat din calendarul aplicației.");
+  else if (status && !cancelled) lines.push("", "Status: " + status);
+  lines.push("", "💜 VORTYX AGENCY");
+  return lines.join("\n").slice(0, 3900);
+}
+
+async function sendVortyxTopicMessage(env, chatId, topicId, text) {
+  return telegramApi(env, "sendMessage", {
+    chat_id: chatId,
+    message_thread_id: Number(topicId),
+    text: String(text).slice(0, 4000),
+    disable_web_page_preview: true
+  });
+}
+
+async function editVortyxTopicMessage(env, chatId, messageId, text) {
+  return telegramApi(env, "editMessageText", {
+    chat_id: chatId,
+    message_id: Number(messageId),
+    text: String(text).slice(0, 4000),
+    disable_web_page_preview: true
+  });
+}
+
+async function syncVortyxCampaignModule(env, moduleKey, chatId) {
+  const topicId = moduleKey === "competitions" ? 855 : 858;
+  const modules = await supabaseRequest(env,
+    "vortyx_agency_modules?module_key=eq." + encodeURIComponent(moduleKey) + "&select=module_key,payload");
+  const payload = Array.isArray(modules?.[0]?.payload) ? modules[0].payload : [];
+  const publications = await supabaseRequest(env,
+    "vortyx_campaign_publications?source_module=eq." + encodeURIComponent(moduleKey) + "&select=*");
+  const byId = new Map((publications || []).map(row => [String(row.event_id), row]));
+  const activeKeys = new Set();
+  const results = { module: moduleKey, topicId, published: 0, updated: 0, skipped: 0, failed: 0 };
+
+  async function syncOne(item, removed = false) {
+    const rawId = String(item?.id || "").trim();
+    if (!rawId) { results.skipped++; return; }
+    const eventKey = moduleKey + ":" + rawId;
+    activeKeys.add(eventKey);
+    const statusText = String(item?.status || "").toLowerCase();
+    const cancelled = removed || /anulat|cancelled|canceled|cancelat|retras/.test(statusText);
+    let text = vortyxCampaignText(item, moduleKey, cancelled, removed);
+    let row = byId.get(eventKey);
+
+    if (!row && cancelled) { results.skipped++; return; }
+    if (row && row.content_hash === text && row.status === (cancelled ? "cancelled" : "published")) {
+      results.skipped++;
+      return;
+    }
+
+    try {
+      if (!row) {
+        const created = await supabaseRequest(env, "vortyx_campaign_publications?on_conflict=event_id", {
+          method: "POST",
+          body: {
+            event_id: eventKey, source_module: moduleKey, chat_id: Number(chatId),
+            topic_id: topicId, content_hash: null, status: "pending"
+          },
+          prefer: "resolution=merge-duplicates,return=representation"
+        });
+        row = Array.isArray(created) ? created[0] : null;
+      }
+
+      if (row?.message_id) {
+        await editVortyxTopicMessage(env, chatId, row.message_id, text);
+        results.updated++;
+      } else {
+        const pendingAge = row?.updated_at ? Date.now() - new Date(row.updated_at).getTime() : Infinity;
+        if (row?.status === "pending" && pendingAge >= 0 && pendingAge < 5 * 60 * 1000) {
+          results.skipped++;
+          return;
+        }
+        const sent = await sendVortyxTopicMessage(env, chatId, topicId, text);
+        const messageId = sent?.result?.message_id || sent?.message?.message_id;
+        if (!messageId) throw new Error("Telegram did not return a message_id.");
+        results.published++;
+        row = { ...(row || {}), message_id: messageId };
+      }
+
+      await supabaseRequest(env,
+        "vortyx_campaign_publications?event_id=eq." + encodeURIComponent(eventKey), {
+          method: "PATCH",
+          body: {
+            message_id: row.message_id || null,
+            content_hash: text,
+            status: cancelled ? "cancelled" : "published",
+            published_at: row.published_at || new Date().toISOString(),
+            last_synced_at: new Date().toISOString(),
+            last_error: null,
+            updated_at: new Date().toISOString()
+          }
+        });
+    } catch (error) {
+      results.failed++;
+      console.error("VORTYX campaign sync failed:", { eventId: eventKey, error: String(error?.message || error).slice(0, 250) });
+      if (row) {
+        try {
+          await supabaseRequest(env,
+            "vortyx_campaign_publications?event_id=eq." + encodeURIComponent(eventKey), {
+              method: "PATCH",
+              body: { status: "failed", last_error: String(error?.message || error).slice(0, 500), updated_at: new Date().toISOString() }
+            });
+        } catch (writeError) { console.error("Campaign publication status write failed:", writeError.message); }
+      }
+    }
+  }
+
+  for (const item of payload) await syncOne(item, false);
+  for (const row of publications || []) {
+    if (activeKeys.has(String(row.event_id))) continue;
+    if (row.status === "cancelled" || !row.message_id) continue;
+    const rawId = String(row.event_id).slice(moduleKey.length + 1);
+    await syncOne({ id: rawId, name: "Activitate VORTYX", status: "Anulată" }, true);
+  }
+  return results;
+}
+
+async function syncVortyxCampaigns(env) {
+  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
+    return { skipped: true, reason: "Supabase service-role binding missing" };
+  }
+  const chatId = String(env.VORTYX_GROUP_ID || "").trim();
+  if (!chatId) return { skipped: true, reason: "VORTYX_GROUP_ID missing" };
+  const results = [];
+  for (const moduleKey of ["competitions", "calendarEvents"]) {
+    try { results.push(await syncVortyxCampaignModule(env, moduleKey, chatId)); }
+    catch (error) {
+      console.error("VORTYX campaign module sync failed:", moduleKey, error.message);
+      results.push({ module: moduleKey, error: String(error?.message || error).slice(0, 250) });
+    }
+  }
+  return { ok: results.every(x => !x.error && !x.failed), modules: results };
+}
+
 async function runVortyxScheduled(env, scheduledTime = Date.now()) {
+  const campaignSync = await syncVortyxCampaigns(env).catch(error => {
+    console.error("VORTYX campaign sync failed:", error.message);
+    return { ok: false, error: String(error?.message || error).slice(0, 250) };
+  });
   if (String(env.VORTYX_AUTOPUBLISH || "").toLowerCase() !== "true") {
-    return { ok: true, disabled: true, message: "Set VORTYX_AUTOPUBLISH=true after testing." };
+    return { ok: true, disabled: true, campaignSync, message: "News autopublish disabled; campaign sync runs independently." };
   }
   if (!env.VORTYX_BOT_STATE) throw new Error("Bind KV namespace VORTYX_BOT_STATE before enabling automation.");
   const timezone = String(env.VORTYX_TIMEZONE || "Europe/Bucharest");
@@ -3590,7 +3752,7 @@ async function runVortyxScheduled(env, scheduledTime = Date.now()) {
   const dailyPosts = 10;
   const slot = Math.floor(clock.minuteOfDay / interval);
   const slotKey = `channel:${clock.dateKey}:${slot}`;
-  const results = { ok: true, date: clock.dateKey, timezone, dailyPosts, slot, channel: null, group: [] };
+  const results = { ok: true, date: clock.dateKey, timezone, dailyPosts, slot, campaignSync, channel: null, group: [] };
   if (!(await env.VORTYX_BOT_STATE.get(slotKey))) {
     try {
       results.channel = await publishScheduledNews(env, clock.dateKey, slot);
