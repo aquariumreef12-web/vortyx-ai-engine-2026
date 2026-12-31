@@ -3609,6 +3609,7 @@ function vortyxCampaignText(item, moduleKey, cancelled = false, removed = false)
   if (item?.creatorName) lines.push("👤 Creator: " + String(item.creatorName).slice(0, 100));
   if (item?.type) lines.push("📂 Tip: " + String(item.type).slice(0, 80));
   if (rules) lines.push("", "📌 Detalii și reguli:", rules.slice(0, 1800));
+  if (item?.result && !cancelled) lines.push("", "🏁 Rezultat: " + String(item.result).slice(0, 500));
   if (removed) lines.push("", "Acest element a fost eliminat din calendarul aplicației.");
   else if (status && !cancelled) lines.push("", "Status: " + status);
   lines.push("", "💜 VORTYX AGENCY");
@@ -3637,7 +3638,8 @@ async function syncVortyxCampaignModule(env, moduleKey, chatId) {
   const topicId = moduleKey === "competitions" ? 855 : 858;
   const modules = await supabaseRequest(env,
     "vortyx_agency_modules?module_key=eq." + encodeURIComponent(moduleKey) + "&select=module_key,payload");
-  const payload = Array.isArray(modules?.[0]?.payload) ? modules[0].payload : [];
+  if (!Array.isArray(modules?.[0]?.payload)) throw new Error("Campaign module missing or invalid; synchronization stopped.");
+  const payload = modules[0].payload;
   const publications = await supabaseRequest(env,
     "vortyx_campaign_publications?source_module=eq." + encodeURIComponent(moduleKey) + "&select=*");
   const byId = new Map((publications || []).map(row => [String(row.event_id), row]));
@@ -3669,18 +3671,22 @@ async function syncVortyxCampaignModule(env, moduleKey, chatId) {
             event_id: eventKey, source_module: moduleKey, chat_id: Number(chatId),
             topic_id: topicId, content_hash: null, status: "pending"
           },
-          prefer: "resolution=merge-duplicates,return=representation"
+          prefer: "resolution=ignore-duplicates,return=representation"
         });
         row = Array.isArray(created) ? created[0] : null;
+        if (!row) { results.skipped++; return; }
       }
 
       if (row?.message_id) {
         await editVortyxTopicMessage(env, chatId, row.message_id, text);
         results.updated++;
       } else {
-        const pendingAge = row?.updated_at ? Date.now() - new Date(row.updated_at).getTime() : Infinity;
-        if (existedBefore && row?.status === "pending" && pendingAge >= 0 && pendingAge < 5 * 60 * 1000) {
+        // A previous send may have succeeded before its receipt was saved.
+        // Leave ambiguous rows for reconciliation to avoid sending twice.
+        if (existedBefore) {
           results.skipped++;
+          results.needsReview = (results.needsReview || 0) + 1;
+          console.warn("Campaign publication requires reconciliation:", eventKey);
           return;
         }
         const sent = await sendVortyxTopicMessage(env, chatId, topicId, text);
@@ -3711,7 +3717,7 @@ async function syncVortyxCampaignModule(env, moduleKey, chatId) {
           await supabaseRequest(env,
             "vortyx_campaign_publications?event_id=eq." + encodeURIComponent(eventKey), {
               method: "PATCH",
-              body: { status: "failed", last_error: String(error?.message || error).slice(0, 500), updated_at: new Date().toISOString() }
+              body: { status: "failed", ...(row.message_id ? { message_id: row.message_id } : {}), last_error: String(error?.message || error).slice(0, 500), updated_at: new Date().toISOString() }
             });
         } catch (writeError) { console.error("Campaign publication status write failed:", writeError.message); }
       }
