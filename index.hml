@@ -1,0 +1,4284 @@
+
+
+const CORS_HEADERS = {
+
+  "Access-Control-Allow-Origin": "\*",
+
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+
+  "Access-Control-Allow-Headers": "Content-Type, X-Telegram-Bot-Api-Secret-Token, Authorization",
+
+  "Content-Type": "application/json; charset=utf-8"
+
+};
+
+
+
+const OPENAI_MODEL = "gpt-4.1-mini";
+
+
+
+const ADMIN_TELEGRAM_IDS = new Set(["7841527242"]);
+
+// ID-urile topicurilor forum VORTYX confirmate de administrator.
+const VORTYX_TOPIC_CONFIG = Object.freeze({
+  "18": { name: "VORTYX MANAGEMENT", category: "management", instruction: "Răspunde despre coordonarea agenției, proceduri, manageri, organizare și suport operațional. Nu divulga date interne." },
+  "5": { name: "UTILE", category: "useful", instruction: "Oferă informații practice și explicații utile despre TikTok LIVE, funcțiile platformei și utilizarea Telegram." },
+  "19": { name: "VORTYX RECRUITMENT", category: "recruitment", instruction: "Concentrează-te pe recrutare, prezentarea colaborării, onboarding și întrebările candidaților. Nu promite câștiguri sau condiții neconfirmate." },
+  "20": { name: "ANUNȚURI OFICIALE", category: "announcements", instruction: "Răspunde strict despre anunțurile și comunicările oficiale VORTYX. Nu inventa anunțuri și diferențiază informațiile confirmate de discuții." },
+  "855": { name: "VORTYX GAMING", category: "gaming", instruction: "Răspunde despre creatorii de gaming, LIVE gaming, organizare, colaborări și dezvoltarea conținutului de gaming." },
+  "856": { name: "COMMUNITY", category: "community", instruction: "Încurajează comunitatea, cooperarea și participarea. Răspunde prietenos și relevant pentru comunitatea VORTYX." },
+  "857": { name: "AI ASSISTANT", category: "assistant", instruction: "Oferă asistență generală VORTYX, explicații și pași concreți. Cere clarificări când lipsesc informații." },
+  "858": { name: "EVENIMENTE", category: "events", instruction: "Răspunde despre evenimente, calendar, participare, pregătire și organizare. Nu inventa date sau înscrieri." },
+  "859": { name: "BATTLEZONE", category: "battlezone", instruction: "Concentrează-te pe battle, PK, meciuri, reguli, programări și pregătirea creatorilor. Nu confunda această rubrică cu VORTYX GAMING." },
+  "860": { name: "TOP CREATOR", category: "rankings", instruction: "Răspunde despre performanță, clasamente, obiective și progresul creatorilor. Nu inventa poziții sau statistici." },
+  "861": { name: "CREATOR GROWTH", category: "growth", instruction: "Oferă recomandări practice de analiză și dezvoltare a creatorilor: conținut, consecvență, comunitate și optimizarea LIVE-urilor." },
+  "862": { name: "ACADEMIA VORTYX", category: "academy", instruction: "Explică pas cu pas, ca într-o lecție: competențe LIVE, comunicare, strategie, siguranță și exerciții." },
+  "863": { name: "VORTYX NEWS", category: "news", instruction: "Răspunde despre știri TikTok LIVE recente și verificate. Pentru comanda /stiri folosește fluxul editorial NEWS." }
+});
+
+function getVortyxTopic(message) {
+  const rawId = message?.message_thread_id;
+  if (rawId === undefined || rawId === null) return { id: null, name: "GENERAL", category: "general", instruction: "Răspunde la întrebări generale despre VORTYX și TikTok LIVE." };
+  const id = String(rawId);
+  return VORTYX_TOPIC_CONFIG[id] || { id, name: `TOPIC NEMAPAT (${id})`, category: "unmapped", instruction: "Răspunde prudent la întrebarea utilizatorului, păstrând subiectul mesajului. Nu muta conversația în GENERAL." };
+}
+
+
+
+
+const OFFICIAL_WEBHOOK_URL =
+
+  "https://vortyx-ai-engine-2026.aquarium-reef12.workers.dev/telegram-official";
+
+
+
+const SYSTEM_PROMPT = `
+
+You are VORTYX AI, official assistant of VORTYX AGENCY.
+
+TikTok LIVE agency operating in Romania and Germany.
+
+
+
+Help creators and managers with TikTok LIVE, creator support,
+
+recruitment, LIVE planning and agency guidance.
+
+
+
+Answer in the same language as the user.
+
+Be friendly, clear and professional.
+
+Never invent payments, bonuses, commissions, contracts or policies.
+
+Never claim an action was completed unless it actually was.
+
+Never reveal private data or secrets.
+
+
+
+Official registration:
+
+Romania: https://www.tiktok.com/t/ZSqTWLUsm/
+
+Germany: https://www.tiktok.com/t/ZSggE3nym/
+
+
+
+Website:
+
+https://aquariumreef12-web.github.io/vortyx-international1/
+
+`;
+
+
+
+/* =========================================*
+
+  GENERAL HELPERS
+
+*========================================= */
+
+
+
+function json(data, status = 200) {
+
+  return new Response(JSON.stringify(data), {
+
+    status,
+
+    headers: CORS_HEADERS
+
+  });
+
+}
+
+
+
+function getPath(url) {
+
+  return new URL(url).pathname.replace(/\/+$/, "") || "/";
+
+}
+
+
+
+async function readJson(request) {
+
+  try {
+
+    return await request.json();
+
+  } catch {
+
+    return {};
+
+  }
+
+}
+
+
+
+/* =========================================*
+
+  SUPABASE
+
+*========================================= */
+
+
+
+async function supabaseRequest(env, table, options = {}) {
+
+  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
+
+    throw new Error("Supabase configuration missing.");
+
+  }
+
+
+
+  const tableName = table.split("?")[0];
+
+
+
+  if (!["creators", "matches", "telegram_access", "profiles"].includes(tableName)) {
+
+    throw new Error("Table not allowed.");
+
+  }
+
+
+
+  const response = await fetch(
+
+    `${env.SUPABASE_URL.replace(/\/+$/, "")}/rest/v1/${table}`,
+
+    {
+
+      method: options.method || "GET",
+
+      headers: {
+
+        apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+
+        Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+
+        "Content-Type": "application/json",
+
+        Prefer: options.prefer || "return=representation"
+
+      },
+
+      body: options.body ? JSON.stringify(options.body) : undefined
+
+    }
+
+  );
+
+
+
+  const resultText = await response.text();
+
+
+
+  if (!response.ok) {
+
+    console.error("Supabase error:", response.status, resultText);
+
+    throw new Error(`Supabase request failed: ${response.status}`);
+
+  }
+
+
+
+  if (!resultText) return null;
+
+
+
+  try {
+
+    return JSON.parse(resultText);
+
+  } catch {
+
+    return resultText;
+
+  }
+
+}
+
+
+
+/* =========================================*
+
+  TELEGRAM UPDATE DEDUPLICATION
+
+*========================================= */
+
+
+
+async function claimTelegramUpdate(env, updateId) {
+
+  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
+
+    throw new Error("Supabase configuration missing.");
+
+  }
+
+
+
+  const url =
+
+    `${env.SUPABASE_URL.replace(/\/+$/, "")}` +
+
+    `/rest/v1/telegram_updates?on_conflict=update_id`;
+
+
+
+  const response = await fetch(url, {
+
+    method: "POST",
+
+    headers: {
+
+      apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+
+      Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+
+      "Content-Type": "application/json",
+
+      Prefer: "resolution=ignore-duplicates,return=representation"
+
+    },
+
+    body: JSON.stringify({
+
+      update_id: updateId,
+
+      bot_type: "official"
+
+    })
+
+  });
+
+
+
+  const resultText = await response.text();
+
+
+
+  if (!response.ok) {
+
+    console.error(
+
+      "Telegram deduplication error:",
+
+      response.status,
+
+      resultText
+
+    );
+
+
+
+    throw new Error("Could not register Telegram update.");
+
+  }
+
+
+
+  if (!resultText) return false;
+
+
+
+  let result;
+
+
+
+  try {
+
+    result = JSON.parse(resultText);
+
+  } catch {
+
+    throw new Error("Invalid deduplication response.");
+
+  }
+
+
+
+  return Array.isArray(result) && result.length > 0;
+
+}
+
+
+
+/* =========================================*
+
+  TELEGRAM API
+
+*========================================= */
+
+
+
+function getTelegramToken(env) {
+
+  return String(env.TELEGRAM_BOT_TOKEN || "").trim();
+
+}
+
+
+
+async function telegramApi(env, method, body = {}) {
+
+  const token = getTelegramToken(env);
+
+
+
+  if (!token) {
+
+    throw new Error("Telegram bot token missing.");
+
+  }
+
+
+
+  const response = await fetch(
+
+    `https://api.telegram.org/bot${token}/${method}`,
+
+    {
+
+      method: "POST",
+
+      headers: {
+
+        "Content-Type": "application/json"
+
+      },
+
+      body: JSON.stringify(body)
+
+    }
+
+  );
+
+
+
+  let result;
+
+
+
+  try {
+
+    result = await response.json();
+
+  } catch {
+
+    throw new Error(`Telegram ${method}: invalid response.`);
+
+  }
+
+
+
+  if (!response.ok || !result.ok) {
+
+    const code = result.error_code || response.status;
+
+    const description = result.description || "Unknown Telegram error";
+
+
+
+    console.error("Telegram API error:", {
+
+      method,
+
+      error_code: code,
+
+      description
+
+    });
+
+
+
+    const error = new Error(description);
+
+    error.telegramError = true;
+
+    error.errorCode = code;
+
+
+
+    throw error;
+
+  }
+
+
+
+  return result;
+
+}
+
+
+
+async function sendTelegram(env, chatId, message) {
+
+  return telegramApi(env, "sendMessage", {
+
+    chat_id: chatId,
+
+    text: String(message).slice(0, 4000),
+
+    disable_web_page_preview: true,
+
+    ...(env.__VORTYX_THREAD_ID !== null && env.__VORTYX_THREAD_ID !== undefined && String(env.__VORTYX_THREAD_CHAT_ID) === String(chatId)
+      ? { message_thread_id: Number(env.__VORTYX_THREAD_ID) }
+      : {})
+
+  });
+
+}
+
+
+
+/* =========================================*
+
+  SAFE TELEGRAM DELIVERY
+
+  NU TRIMITE MESAJE REPETATE LA EROARE
+
+*========================================= */
+
+
+
+async function safeSendTelegram(env, chatId, message) {
+
+  try {
+
+    await sendTelegram(env, chatId, message);
+
+    return true;
+
+  } catch (error) {
+
+    console.error("Telegram message delivery failed:", {
+
+      error: error.message,
+
+      code: error.errorCode || null
+
+    });
+
+
+
+    return false;
+
+  }
+
+}
+
+
+
+/* =========================================*
+
+  BOT CONFIGURATION
+
+  UN SINGUR BOT - UN SINGUR TOKEN
+
+*========================================= */
+
+
+
+async function configureOfficialWebhook(env) {
+
+  const token = getTelegramToken(env);
+
+  const secret = String(env.TELEGRAM_WEBHOOK_SECRET || "").trim();
+
+
+
+  if (!token || !secret) {
+
+    return {
+
+      ok: false,
+
+      error: "Telegram bot token or webhook secret missing."
+
+    };
+
+  }
+
+
+
+  if (!/^[A-Za-z0-9_-]{1,256}$/.test(secret)) {
+
+    return {
+
+      ok: false,
+
+      error: "Invalid webhook secret format."
+
+    };
+
+  }
+
+
+
+  const response = await fetch(
+
+    `https://api.telegram.org/bot${token}/setWebhook`,
+
+    {
+
+      method: "POST",
+
+      headers: {
+
+        "Content-Type": "application/json"
+
+      },
+
+      body: JSON.stringify({
+
+        url: OFFICIAL_WEBHOOK_URL,
+
+        secret_token: secret,
+
+        allowed_updates: ["message"],
+
+        drop_pending_updates: false
+
+      })
+
+    }
+
+  );
+
+
+
+  const result = await response.json();
+
+
+
+  if (!response.ok || !result.ok) {
+
+    return {
+
+      ok: false,
+
+      error_code: result.error_code || response.status,
+
+      description: result.description || "Telegram rejected webhook."
+
+    };
+
+  }
+
+
+
+  return {
+
+    ok: true,
+
+    description: "Official webhook configured successfully.",
+
+    bot: "VORTYX AGENCY",
+
+    webhook_url: OFFICIAL_WEBHOOK_URL
+
+  };
+
+}
+
+
+
+/* =========================================*
+
+  BOT DIAGNOSTICS
+
+*========================================= */
+
+
+
+async function getBotDiagnostic(env) {
+
+  const token = getTelegramToken(env);
+
+
+
+  if (!token) {
+
+    return {
+
+      ok: false,
+
+      error: "Bot token missing."
+
+    };
+
+  }
+
+
+
+  const base = `https://api.telegram.org/bot${token}`;
+
+
+
+  const [meResponse, webhookResponse] = await Promise.all([
+
+    fetch(`${base}/getMe`),
+
+    fetch(`${base}/getWebhookInfo`)
+
+  ]);
+
+
+
+  const me = await meResponse.json();
+
+  const webhook = await webhookResponse.json();
+
+
+
+  return {
+
+    ok: Boolean(me.ok && webhook.ok),
+
+
+
+    bot: me.ok ? {
+
+      id: me.result.id,
+
+      username: me.result.username,
+
+      first_name: me.result.first_name
+
+    } : {
+
+      error: me.description || "getMe failed"
+
+    },
+
+
+
+    webhook: webhook.ok ? {
+
+      configured: Boolean(webhook.result.url),
+
+      url: webhook.result.url,
+
+      pending_update_count: webhook.result.pending_update_count,
+
+      last_error_date: webhook.result.last_error_date || null,
+
+      last_error_message: webhook.result.last_error_message || null,
+
+      allowed_updates: webhook.result.allowed_updates || []
+
+    } : {
+
+      error: webhook.description || "getWebhookInfo failed"
+
+    }
+
+  };
+
+}
+
+
+
+/* =========================================*
+
+  ROLE AND ACCESS
+
+*========================================= */
+
+
+
+function normalizeVortyxRole(value) {
+  const role = String(value || "").toLowerCase().trim().replace(/[\s-]+/g, "_");
+  if (["owner", "admin", "administrator", "super_admin"].includes(role)) return "admin";
+  if (["manager", "agency_manager"].includes(role)) return "manager";
+  if (["agent", "recruiter", "recruitment_agent"].includes(role)) return "agent";
+  if (["game_manager", "gamemanager", "gaming_manager", "match_manager"].includes(role)) return "game_manager";
+  return role || null;
+}
+
+async function getRole(env, telegramId) {
+  const id = String(telegramId || "").trim();
+  if (!id) return null;
+  if (ADMIN_TELEGRAM_IDS.has(id)) return "admin";
+
+  // Accesul este acordat exclusiv de înregistrarea activă din Supabase.
+  // Numele, username-ul sau rolul declarat în mesajul Telegram nu sunt considerate dovadă.
+  const result = await supabaseRequest(
+    env,
+    `telegram_access?telegram_id=eq.${encodeURIComponent(id)}&active=eq.true&select=telegram_id,role,active&limit=1`
+  );
+
+  if (!Array.isArray(result) || !result.length || result[0].active !== true) return null;
+  return normalizeVortyxRole(result[0].role);
+}
+
+function isManager(role) {
+  return ["admin", "manager"].includes(normalizeVortyxRole(role));
+}
+
+function isGameManager(role) {
+  return normalizeVortyxRole(role) === "game_manager";
+}
+
+function canManageMatches(role) {
+  return isManager(role) || isGameManager(role);
+}
+
+
+
+/* =========================================*
+
+  AI - GEMINI -> OPENAI -> CLOUDFLARE WORKERS AI
+
+  Furnizorii externi sunt utilizați dacă există secretele API.
+  Cloudflare Workers AI rămâne fallback final.
+
+*========================================= */
+
+const VORTYX_AI_MODELS = [
+  "@cf/google/gemma-4-26b-a4b-it",
+  "@cf/qwen/qwen3.8-27b"
+];
+
+function extractWorkersAIText(result) {
+  if (!result) return "";
+  if (typeof result === "string") return result.trim();
+  const candidates = [
+    result.response,
+    result.generated_text,
+    result.output_text,
+    result.result?.response,
+    result.result?.generated_text
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+  }
+  if (Array.isArray(result.choices)) {
+    const text = result.choices
+      .map(choice => choice?.message?.content || choice?.text || "")
+      .filter(Boolean)
+      .join("\n")
+      .trim();
+    if (text) return text;
+  }
+  return "";
+}
+
+function isWorkersAIQuotaError(error) {
+  const message = String(error?.message || error || "").toLowerCase();
+  return /4006|daily free allocation|neurons|quota.*(exceed|limit)|rate.?limit.*workers ai/.test(message);
+}
+
+async function fetchAIJson(url, options, provider) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(`${provider} timeout`), 25000);
+  try {
+    const response = await fetch(url, { ...options, signal: controller.signal });
+    const raw = await response.text();
+    let data = {};
+    try { data = raw ? JSON.parse(raw) : {}; } catch { data = { raw }; }
+    if (!response.ok) {
+      const detail = data?.error?.message || data?.message || `HTTP ${response.status}`;
+      const error = new Error(`${provider}: ${String(detail).slice(0, 500)}`);
+      error.status = response.status;
+      throw error;
+    }
+    return data;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function askGemini(env, messages) {
+  const key = String(env.GEMINI_API_KEY || "").trim();
+  if (!key) throw new Error("GEMINI_API_KEY nu este configurat.");
+  const configuredModel = String(env.GEMINI_MODEL || "").trim();
+  const model = (!configuredModel || configuredModel === "gemini-2.5-flash")
+    ? "gemini-3.5-flash-lite"
+    : configuredModel;
+  const system = messages.find(item => item.role === "system")?.content || "";
+  const user = messages.filter(item => item.role !== "system")
+    .map(item => `${item.role === "assistant" ? "Asistent" : "Utilizator"}: ${item.content}`)
+    .join("\n\n");
+  const data = await fetchAIJson(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: "user", parts: [{ text: user }] }],
+        generationConfig: { temperature: 0.4, maxOutputTokens: 1100 }
+      })
+    },
+    "Gemini"
+  );
+  const answer = (data?.candidates?.[0]?.content?.parts || [])
+    .map(part => part?.text || "").join("\n").trim();
+  if (!answer) throw new Error("Gemini a returnat un răspuns gol.");
+  return answer;
+}
+
+// Analiză multimodală pentru fotografii/capturi trimise în Telegram.
+async function getTelegramImageForVision(env, message) {
+  const photo = Array.isArray(message?.photo) && message.photo.length ? message.photo[message.photo.length - 1] : null;
+  const document = message?.document && /^image\//i.test(String(message.document.mime_type || "")) ? message.document : null;
+  const media = photo || document;
+  if (!media?.file_id) return null;
+  const fileInfo = await telegramApi(env, "getFile", { file_id: media.file_id });
+  const filePath = String(fileInfo?.result?.file_path || "").trim();
+  if (!filePath) throw new Error("Telegram nu a returnat calea fișierului imaginii.");
+  const token = getTelegramToken(env);
+  const fileResponse = await fetch(`https://api.telegram.org/file/bot${token}/${filePath}`);
+  if (!fileResponse.ok) throw new Error(`Descărcarea imaginii Telegram a eșuat (HTTP ${fileResponse.status}).`);
+  const contentType = (document?.mime_type || fileResponse.headers.get("content-type") || "image/jpeg").split(";")[0].trim().toLowerCase();
+  if (!contentType.startsWith("image/") || contentType === "image/svg+xml") throw new Error("Formatul imaginii nu este acceptat pentru analiză.");
+  const buffer = await fileResponse.arrayBuffer();
+  if (!buffer.byteLength || buffer.byteLength > 8 * 1024 * 1024) throw new Error("Imaginea este goală sau depășește limita de 8 MB pentru analiză.");
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) binary += String.fromCharCode(...bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length)));
+  return { mimeType: contentType, data: btoa(binary), size: bytes.length };
+}
+
+async function askGeminiVision(env, image, userText, extraContext = "") {
+  const key = String(env.GEMINI_API_KEY || "").trim();
+  if (!key) throw new Error("Analiza imaginilor necesită GEMINI_API_KEY; nu voi ghici conținutul fotografiei.");
+  const model = String(env.GEMINI_VISION_MODEL || env.GEMINI_MODEL || "gemini-2.0-flash").trim();
+  const system = [SYSTEM_PROMPT, extraContext,
+    "Ești modulul de analiză vizuală VORTYX. Examinează imaginea efectivă, citește textul vizibil (OCR), apoi explică ce indică. Separă textul citit exact de interpretare. Identifică dacă este restricție LIVE, eligibilitate/recomandare, avertisment de conținut, drepturi audio sau doar o problemă vizuală. Nu confunda aceste categorii. Dacă imaginea este tăiată/neclară, spune ce nu se poate citi și cere o captură mai clară. Nu inventa motivul, durata, sancțiunea sau pașii de apel. Dacă utilizatorul descrie suplimentar problema, ia în calcul descrierea fără a o prezenta drept text din notificare."
+  ].filter(Boolean).join("\n\n");
+  const prompt = `Analizează această imagine trimisă de un creator VORTYX.\n\nMesaj/caption al creatorului: ${String(userText || "Fără explicații suplimentare.").slice(0, 3000)}\n\nRăspunde în română, concis și structurat astfel: 1) Text vizibil în notificare (citat fidel, doar ce se distinge); 2) Ce înseamnă; 3) Categoria exactă sau „neclară”; 4) Ce poate face creatorul acum. Nu presupune că orice notificare este o suspendare LIVE.`;
+  const data = await fetchAIJson(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: system }] },
+      contents: [{ role: "user", parts: [{ text: prompt }, { inlineData: { mimeType: image.mimeType, data: image.data } }] }],
+      generationConfig: { temperature: 0.2, maxOutputTokens: 1300 }
+    })
+  }, "Gemini Vision");
+  const answer = (data?.candidates?.[0]?.content?.parts || []).map(part => part?.text || "").join("\n").trim();
+  if (!answer) throw new Error("Analiza imaginii nu a returnat un răspuns.");
+  return answer;
+}
+
+async function askOpenAI(env, messages) {
+  const key = String(env.OPENAI_API_KEY || "").trim();
+  if (!key) throw new Error("OPENAI_API_KEY nu este configurat.");
+  const model = String(env.OPENAI_MODEL || "gpt-4.1-mini").trim();
+  const data = await fetchAIJson("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${key}`
+    },
+    body: JSON.stringify({ model, messages, temperature: 0.4, max_tokens: 1100 })
+  }, "OpenAI");
+  const answer = data?.choices?.[0]?.message?.content;
+  if (typeof answer !== "string" || !answer.trim()) throw new Error("OpenAI a returnat un răspuns gol.");
+  return answer.trim();
+}
+
+async function askCloudflareAI(env, messages) {
+  if (!env.AI || typeof env.AI.run !== "function") {
+    throw new Error("Binding-ul Cloudflare Workers AI lipsește.");
+  }
+  const configuredPrimary = String(env.VORTYX_AI_MODEL_PRIMARY || "").trim();
+  const configuredFallback = String(env.VORTYX_AI_MODEL_FALLBACK || "").trim();
+  const models = [...new Set([
+    configuredPrimary || VORTYX_AI_MODELS[0],
+    configuredFallback || VORTYX_AI_MODELS[1],
+    ...VORTYX_AI_MODELS
+  ])];
+  const failures = [];
+  let quotaExhausted = false;
+  for (const model of models) {
+    try {
+      const result = await env.AI.run(model, { messages, max_tokens: 900, temperature: 0.4 });
+      const answer = extractWorkersAIText(result);
+      if (!answer) throw new Error("Modelul a returnat un răspuns gol.");
+      console.log("VORTYX AI provider success:", { provider: "Cloudflare", model });
+      return answer;
+    } catch (error) {
+      if (isWorkersAIQuotaError(error)) quotaExhausted = true;
+      failures.push({ model, error: String(error?.message || error).slice(0, 250) });
+      console.warn("VORTYX Cloudflare AI model failed:", model, error?.message || error);
+    }
+  }
+  const error = new Error(quotaExhausted
+    ? "Cota zilnică Cloudflare Workers AI este epuizată (4006)."
+    : "Modelele Cloudflare Workers AI nu sunt disponibile.");
+  error.quotaExhausted = quotaExhausted;
+  error.failures = failures;
+  throw error;
+}
+
+async function translateGoogleToRomanian(text) {
+  const input = String(text || "").trim();
+  if (!input) throw new Error("Nu există text pentru traducere.");
+  if (input.length > 4500) throw new Error("Textul depășește limita traducerii de rezervă.");
+  const params = new URLSearchParams({ client: "gtx", sl: "auto", tl: "ro", dt: "t", q: input });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort("Google Translate timeout"), 18000);
+  try {
+    const response = await fetch(`https://translate.googleapis.com/translate_a/single?${params.toString()}`, {
+      method: "GET",
+      signal: controller.signal,
+      headers: { "Accept": "application/json", "User-Agent": "Mozilla/5.0 VORTYXBot/1.0" },
+      cf: { cacheTtl: 0, cacheEverything: false }
+    });
+    if (!response.ok) throw new Error(`Serviciul de traducere a răspuns HTTP ${response.status}.`);
+    const data = await response.json();
+    const translated = Array.isArray(data?.[0])
+      ? data[0].map(part => Array.isArray(part) ? part[0] || "" : "").join("").trim()
+      : "";
+    if (!translated) throw new Error("Serviciul de traducere nu a returnat text.");
+    return translated;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function translateShortNewsToRomanian(env, title, description) {
+  const cleanTitle = String(title || "").trim();
+  const cleanDescription = String(description || "").trim();
+  if (!cleanTitle || !cleanDescription) throw new Error("Articolul nu conține titlu și descriere suficiente.");
+
+  // AI remains the preferred editor. If provider quotas or credentials fail,
+  // use a translation-only fallback; never invent or expand source facts.
+  try {
+    const translated = await askAI(env,
+      "Tradu următoarea știre în LIMBA ROMÂNĂ. Returnează STRICT două rânduri: TITLU: [traducere fidelă] și DESCRIERE: [2-3 propoziții scurte]. Nu adăuga informații și nu păstra textul în engleză.\n\nTITLU ORIGINAL: " + cleanTitle + "\n\nDESCRIERE ORIGINALĂ: " + cleanDescription,
+      "Ești traducător și editor VORTYX NEWS. Tradu fidel în română, fără presupuneri, fără completări și fără explicații suplimentare.");
+    const titleMatch = String(translated || "").match(/TITLU\s*:\s*([^\n]+)/i);
+    const descriptionMatch = String(translated || "").match(/DESCRIERE\s*:\s*([\s\S]+)/i);
+    const translatedTitle = titleMatch?.[1]?.trim() || "";
+    const translatedDescription = descriptionMatch?.[1]?.trim() || "";
+    if (translatedTitle && translatedDescription && !/\b(can you|how|what|learn|live|recordings|archives)\b/i.test(translatedTitle)) {
+      return { title: translatedTitle, description: translatedDescription, method: "ai" };
+    }
+    console.warn("VORTYX AI translation returned an invalid format; using translation fallback.");
+  } catch (error) {
+    console.warn("VORTYX AI translation unavailable; using translation fallback:", error.message);
+  }
+
+  const [translatedTitle, translatedDescription] = await Promise.all([
+    translateGoogleToRomanian(cleanTitle),
+    translateGoogleToRomanian(cleanDescription)
+  ]);
+  if (!translatedTitle || !translatedDescription) throw new Error("Traducerea de rezervă nu a returnat titlul și descrierea.");
+  console.log("VORTYX short news translated using fallback service.");
+  return { title: translatedTitle, description: translatedDescription, method: "translation-fallback" };
+}
+
+async function askAI(env, message, extraContext = "") {
+  const instructions = [SYSTEM_PROMPT, extraContext].filter(Boolean).join("\n\n");
+  const messages = [
+    { role: "system", content: instructions },
+    { role: "user", content: String(message).slice(0, 8000) }
+  ];
+  const providers = [
+    ["Gemini", () => askGemini(env, messages), Boolean(String(env.GEMINI_API_KEY || "").trim())],
+    ["OpenAI", () => askOpenAI(env, messages), Boolean(String(env.OPENAI_API_KEY || "").trim())],
+    ["Cloudflare", () => askCloudflareAI(env, messages), Boolean(env.AI && typeof env.AI.run === "function")]
+  ];
+  const failures = [];
+  for (const [provider, run, configured] of providers) {
+    if (!configured) {
+      failures.push({ provider, error: "API key sau binding neconfigurat" });
+      continue;
+    }
+    try {
+      const answer = await run();
+      console.log("VORTYX AI provider success:", { provider });
+      return answer;
+    } catch (error) {
+      failures.push({ provider, error: String(error?.message || error).slice(0, 350) });
+      console.warn("VORTYX AI provider failed; trying next provider:", provider, error?.message || error);
+    }
+  }
+  console.error("All VORTYX AI providers failed:", JSON.stringify(failures));
+  const quotaExhausted = failures.some(item => /4006|cota zilnică|daily free allocation|neurons/i.test(item.error));
+  const finalError = new Error(quotaExhausted
+    ? "Gemini și OpenAI nu au fost disponibile, iar cota zilnică Cloudflare Workers AI este epuizată (4006)."
+    : "Gemini, OpenAI și Cloudflare Workers AI nu sunt disponibile. Verifică secretele API și binding-ul AI.");
+  finalError.code = quotaExhausted ? "VORTYX_AI_QUOTA_EXHAUSTED" : "VORTYX_AI_UNAVAILABLE";
+  finalError.quotaExhausted = quotaExhausted;
+  throw finalError;
+}
+
+function getVortyxSupportFallback(message) {
+  const text = String(message || "").toLowerCase();
+  const intro = "ℹ️ Modul AI este temporar indisponibil. Îți las mai jos un ghid rapid VORTYX:\n\n";
+  if (/battle|bătăli|meci|match|duel/.test(text)) {
+    return intro + "🎮 Pentru un Battle mai bun: stabilește ora din timp, confirmă adversarul, anunță comunitatea, pregătește o temă clară și urmărește interacțiunea, nu doar scorul. Pentru organizare, contactează managerul sau folosește comenzile de meci disponibile rolului tău.";
+  }
+  if (/recrut|creator nou|agenție|agent|manager/.test(text)) {
+    return intro + "🤝 Pentru recrutare: identifică creatori activi, verifică potrivirea cu obiectivele lor, explică transparent suportul agenției și înregistrează fiecare contact în fluxul de recrutare. Nu promite rezultate garantate. Pentru alocări sau acces, contactează managerul.";
+  }
+  if (/gift|cadou|diamant|monetiz|venit/.test(text)) {
+    return intro + "💜 Pentru progres: construiește sesiuni LIVE constante, stabilește obiective realiste, explică publicului ce activități organizezi și respectă regulile TikTok. Cadourile nu sunt garantate și nu trebuie solicitate în mod înșelător.";
+  }
+  if (/live|spectator|vizualiz|urmărit|audien|activitate|creșt/.test(text)) {
+    return intro + "🚀 Plan de 7 zile: intră LIVE la ore constante; începe fiecare sesiune cu un subiect clar; salută spectatorii; pune întrebări; alternează discuții, jocuri și Battle-uri; notează durata, spectatorii și timpul mediu de vizionare. La finalul săptămânii păstrează formatele care au generat conversații reale.";
+  }
+  return intro + "Spune-mi dacă ai nevoie de ajutor pentru TikTok LIVE, Battle-uri, recrutare, contul de creator sau organizarea activității. Pentru o verificare a contului ori a accesului, contactează managerul VORTYX.";
+}
+
+
+/* =========================================*
+
+  MATCH REQUESTS
+
+*========================================= */
+
+
+
+function cleanTikTokUsername(value) {
+
+  return String(value || "")
+
+    .trim()
+
+    .replace(/^https?:\/\/(www\.)?tiktok\.com\/@/i, "")
+
+    .replace(/^@/, "")
+
+    .replace(/[/?#].*$/, "");
+
+}
+
+
+
+function validTikTokUsername(value) {
+
+  return /^[a-zA-Z0-9._]{2,24}$/.test(value);
+
+}
+
+
+
+async function createMatchRequest(env, chatId, username) {
+  const clean = cleanTikTokUsername(username);
+  if (!validTikTokUsername(clean)) {
+    await safeSendTelegram(env, chatId,
+      "Username TikTok invalid.\n\nTrimite username-ul exact, de exemplu:\n@creator123");
+    return;
+  }
+
+  // Repară meciurile deja confirmate, dar create înainte ca chat_id să fie salvat.
+  // În acest caz NU se creează o solicitare nouă și NU se dublează meciul.
+  const confirmedWithoutChat = await supabaseRequest(env,
+    `matches?requested_tiktok_username=ilike.${encodeURIComponent(clean)}&status=eq.confirmed&telegram_chat_id=is.null&select=id,requested_tiktok_username,creator_one_id,creator_two_id,opponent_tiktok_username,opponent_profile_url,scheduled_at,telegram_chat_id&order=scheduled_at.desc&limit=1`);
+
+  if (Array.isArray(confirmedWithoutChat) && confirmedWithoutChat.length) {
+    const confirmedMatch = confirmedWithoutChat[0];
+    const attached = await supabaseRequest(env,
+      `matches?id=eq.${encodeURIComponent(confirmedMatch.id)}&telegram_chat_id=is.null`,
+      { method: "PATCH", body: { telegram_chat_id: String(chatId) } });
+    if (!Array.isArray(attached) || !attached.length) {
+      await safeSendTelegram(env, chatId,
+        "Am găsit meciul confirmat, dar nu am putut asocia această conversație. Contactează managerul VORTYX.");
+      return;
+    }
+    const sent = await sendConfirmedMatchNotification(env,
+      { ...confirmedMatch, telegram_chat_id: String(chatId) });
+    await safeSendTelegram(env, chatId, sent
+      ? "✅ Conversația ta a fost asociată și ți-am trimis confirmarea meciului deja programat."
+      : "✅ Conversația ta a fost asociată meciului confirmat, dar Telegram nu a acceptat notificarea. Managerul o poate retrimite.");
+    return;
+  }
+
+  const existing = await supabaseRequest(env,
+    `matches?requested_tiktok_username=ilike.${encodeURIComponent(clean)}&status=eq.pending&select=id&limit=1`);
+  if (Array.isArray(existing) && existing.length) {
+    await safeSendTelegram(env, chatId,
+      "Ai deja o solicitare de meci în așteptare pentru acest username.");
+    return;
+  }
+
+  const inserted = await supabaseRequest(env, "matches", {
+    method: "POST",
+    body: {
+      requested_tiktok_username: clean,
+      telegram_chat_id: String(chatId),
+      creator_one_id: null,
+      creator_two_id: null,
+      scheduled_at: null,
+      country: null,
+      language: null,
+      status: "pending"
+    }
+  });
+  if (!Array.isArray(inserted) || !inserted.length) {
+    throw new Error("Match request not confirmed.");
+  }
+  await safeSendTelegram(env, chatId,
+    "✅ SOLICITARE DE MECI ÎNREGISTRATĂ!\n\n" +
+    `TikTok: @${clean}\n\n` +
+    "Solicitarea ta a fost înregistrată.\n" +
+    "Managerii VORTYX vor analiza solicitarea și te vor ține la curent.");
+}
+
+/* =========================================*
+
+  CREATOR LOOKUP
+
+*========================================= */
+
+
+
+async function findCreator(env, input) {
+
+  const clean = cleanTikTokUsername(input);
+
+
+
+  if (!clean) return null;
+
+
+
+  let result = await supabaseRequest(
+
+    env,
+
+    `creators?select=id,full_name,tiktok_username,country,language&tiktok_username=eq.${encodeURIComponent(clean)}&limit=1`
+
+  );
+
+
+
+  if (Array.isArray(result) && result.length) {
+
+    return result[0];
+
+  }
+
+
+
+  result = await supabaseRequest(
+
+    env,
+
+    `creators?select=id,full_name,tiktok_username,country,language&full_name=eq.${encodeURIComponent(input)}&limit=1`
+
+  );
+
+
+
+  return Array.isArray(result) && result.length ? result[0] : null;
+
+}
+
+
+
+/* =========================================*
+
+  MATCH DATE
+
+*========================================= */
+
+
+
+function parseMatchDate(date, time) {
+
+  const d = date.split(".").map(Number);
+
+  const t = time.split(":").map(Number);
+
+
+
+  if (
+
+    d.length !== 3 ||
+
+    t.length !== 2 ||
+
+    !d.every(Number.isInteger) ||
+
+    !t.every(Number.isInteger)
+
+  ) {
+
+    throw new Error("Format dată sau oră invalid.");
+
+  }
+
+
+
+  const [day, month, year] = d;
+
+  const [hour, minute] = t;
+
+
+
+  if (
+
+    month < 1 || month > 12 ||
+
+    day < 1 || day > 31 ||
+
+    hour < 0 || hour > 23 ||
+
+    minute < 0 || minute > 59
+
+  ) {
+
+    throw new Error("Dată sau oră invalidă.");
+
+  }
+
+
+
+  const target = Date.UTC(year, month - 1, day);
+
+  const check = new Date(target);
+
+
+
+  if (
+
+    check.getUTCFullYear() !== year ||
+
+    check.getUTCMonth() !== month - 1 ||
+
+    check.getUTCDate() !== day
+
+  ) {
+
+    throw new Error("Data nu este validă.");
+
+  }
+
+
+
+  const targetWithTime =
+
+    Date.UTC(year, month - 1, day, hour, minute);
+
+
+
+  const formatter = new Intl.DateTimeFormat("en-GB", {
+
+    timeZone: "Europe/Bucharest",
+
+    year: "numeric",
+
+    month: "2-digit",
+
+    day: "2-digit",
+
+    hour: "2-digit",
+
+    minute: "2-digit",
+
+    second: "2-digit",
+
+    hourCycle: "h23"
+
+  });
+
+
+
+  let candidate = targetWithTime;
+
+
+
+  for (let i = 0; i < 3; i++) {
+
+    const p = Object.fromEntries(
+
+      formatter.formatToParts(new Date(candidate))
+
+        .map(x => [x.type, x.value])
+
+    );
+
+
+
+    const represented = Date.UTC(
+
+      Number(p.year),
+
+      Number(p.month) - 1,
+
+      Number(p.day),
+
+      Number(p.hour),
+
+      Number(p.minute),
+
+      Number(p.second)
+
+    );
+
+
+
+    candidate += targetWithTime - represented;
+
+  }
+
+
+
+  return new Date(candidate).toISOString();
+
+}
+
+
+
+/* =========================================*
+
+  ADD MATCH - MANAGERS
+
+*========================================= */
+
+
+
+async function addMatch(env, chatId, args) {
+
+  const parts = args.trim().split(/\s+/);
+
+
+
+  if (parts.length !== 4) {
+
+    await safeSendTelegram(
+
+      env,
+
+      chatId,
+
+      "Format:\n/addmatch @creator1 @creator2 25.11.2026 20:00"
+
+    );
+
+    return;
+
+  }
+
+
+
+  const [nameOne, nameTwo, date, time] = parts;
+
+
+
+  const one = await findCreator(env, nameOne);
+
+  const two = await findCreator(env, nameTwo);
+
+
+
+  if (!one || !two) {
+
+    await safeSendTelegram(
+
+      env,
+
+      chatId,
+
+      !one
+
+        ? `Nu am găsit creatorul ${nameOne}.`
+
+        : `Nu am găsit creatorul ${nameTwo}.`
+
+    );
+
+    return;
+
+  }
+
+
+
+  if (one.id === two.id) {
+
+    await safeSendTelegram(
+
+      env,
+
+      chatId,
+
+      "Creatorii trebuie să fie diferiți."
+
+    );
+
+    return;
+
+  }
+
+
+
+  let scheduledAt;
+
+
+
+  try {
+
+    scheduledAt = parseMatchDate(date, time);
+
+  } catch (error) {
+
+    await safeSendTelegram(env, chatId, error.message);
+
+    return;
+
+  }
+
+
+
+  if (new Date(scheduledAt).getTime() <= Date.now()) {
+
+    await safeSendTelegram(
+
+      env,
+
+      chatId,
+
+      "Data meciului trebuie să fie în viitor."
+
+    );
+
+    return;
+
+  }
+
+
+
+  const inserted = await supabaseRequest(
+
+    env,
+
+    "matches",
+
+    {
+
+      method: "POST",
+
+      body: {
+
+        creator_one_id: one.id,
+
+        creator_two_id: two.id,
+
+        scheduled_at: scheduledAt,
+
+        country: one.country || two.country || null,
+
+        language: one.language || two.language || null,
+
+        status: "scheduled"
+
+      }
+
+    }
+
+  );
+
+
+
+  if (!Array.isArray(inserted) || !inserted.length) {
+
+    throw new Error("Match not confirmed.");
+
+  }
+
+
+
+  await safeSendTelegram(
+
+    env,
+
+    chatId,
+
+    "✅ MECI PROGRAMAT!\n\n" +
+
+    `${one.full_name || one.tiktok_username} VS ${two.full_name || two.tiktok_username}\n\n` +
+
+    `📅 ${date}\n🕒 ${time} – ora României\n` +
+
+    "Status: scheduled\n\n" +
+
+    "Meci salvat în Supabase."
+
+  );
+
+}
+
+
+
+/* =========================================*
+
+  LIST MATCHES - MANAGERS
+
+*========================================= */
+
+
+
+async function listMatches(env, chatId) {
+
+  const matches = await supabaseRequest(
+
+    env,
+
+    "matches?select=id,creator_one_id,creator_two_id,requested_tiktok_username,scheduled_at,country,language,status&order=scheduled_at.asc&limit=30"
+
+  );
+
+
+
+  if (!Array.isArray(matches) || !matches.length) {
+
+    await safeSendTelegram(
+
+      env,
+
+      chatId,
+
+      "Nu există solicitări sau meciuri."
+
+    );
+
+    return;
+
+  }
+
+
+
+  const ids = [
+
+    ...new Set(
+
+      matches.flatMap(m => [
+
+        m.creator_one_id,
+
+        m.creator_two_id
+
+      ]).filter(Boolean)
+
+    )
+
+  ];
+
+
+
+  const creators = ids.length
+
+    ? await supabaseRequest(
+
+        env,
+
+        `creators?select=id,full_name,tiktok_username&id=in.(${ids.join(",")})`
+
+      )
+
+    : [];
+
+
+
+  const creatorMap = new Map(
+
+    (creators || []).map(c => [
+
+      c.id,
+
+      c.full_name || c.tiktok_username
+
+    ])
+
+  );
+
+
+
+  const lines = matches.map((m, i) => {
+
+    const first = m.requested_tiktok_username
+
+      ? "@" + m.requested_tiktok_username
+
+      : creatorMap.get(m.creator_one_id) || "Creator 1";
+
+
+
+    const second =
+
+      creatorMap.get(m.creator_two_id) || "Așteaptă adversar";
+
+
+
+    const date = m.scheduled_at
+
+      ? new Date(m.scheduled_at).toLocaleString("ro-RO", {
+
+          timeZone: "Europe/Bucharest",
+
+          dateStyle: "short",
+
+          timeStyle: "short"
+
+        })
+
+      : "Nesetată";
+
+
+
+    return (
+
+      `${i + 1}. ${first} VS ${second}\n` +
+
+      `📅 ${date}\n` +
+
+      `🌍 ${m.country || "—"}\n` +
+
+      `🗣 ${m.language || "—"}\n` +
+
+      `Status: ${m.status || "—"}`
+
+    );
+
+  });
+
+
+
+  await safeSendTelegram(
+
+    env,
+
+    chatId,
+
+    "🏆 VORTYX MATCH REQUESTS\n\n" + lines.join("\n\n")
+
+  );
+
+}
+
+
+
+/* =========================================*
+
+  TELEGRAM MESSAGE HANDLER
+
+  RĂSPUNDE NUMAI LA MESAJ NOU DE LA UTILIZATOR
+
+*========================================= */
+
+
+
+async function handleTelegram(request, env) {
+
+  if (!getTelegramToken(env) || !env.TELEGRAM_WEBHOOK_SECRET) {
+
+    return json({
+
+      ok: false,
+
+      error: "Telegram configuration missing."
+
+    }, 503);
+
+  }
+
+
+
+  const suppliedSecret = request.headers.get(
+
+    "X-Telegram-Bot-Api-Secret-Token"
+
+  );
+
+
+
+  if (
+
+    suppliedSecret !==
+
+    String(env.TELEGRAM_WEBHOOK_SECRET).trim()
+
+  ) {
+
+    console.error("Telegram webhook secret mismatch.");
+
+
+
+    return json({
+
+      ok: false,
+
+      error: "Unauthorized webhook."
+
+    }, 401);
+
+  }
+
+
+
+  const update = await readJson(request);
+
+
+
+  if (
+
+    !Number.isSafeInteger(update.update_id) ||
+
+    update.update_id < 0
+
+  ) {
+
+    return json({
+
+      ok: true,
+
+      ignored: true,
+
+      reason: "Missing update id."
+
+    });
+
+  }
+
+
+
+  // Acceptăm numai mesaje noi.
+
+  // Ignorăm edited_message, callback_query și celelalte update-uri.
+
+  if (!update.message) {
+
+    return json({
+
+      ok: true,
+
+      ignored: true,
+
+      reason: "Not a new message."
+
+    });
+
+  }
+
+
+
+  const message = update.message;
+
+
+
+  if (!message.chat || !message.from) {
+
+    return json({
+
+      ok: true,
+
+      ignored: true,
+
+      reason: "Incomplete message."
+
+    });
+
+  }
+
+
+
+  // chatId trebuie inițializat înainte de a fi folosit în contextul topicului.
+  const chatId = message.chat.id;
+
+  // Context de livrare izolat pentru acest update. Toate funcțiile care folosesc
+  // env pentru sendMessage/sendPhoto/sendPoll vor răspunde în topicul original.
+  const incomingThreadId = message.message_thread_id ?? null;
+  const topicContext = getVortyxTopic(message);
+  env = Object.assign(Object.create(env), {
+    __VORTYX_THREAD_ID: incomingThreadId,
+    __VORTYX_THREAD_CHAT_ID: String(chatId)
+  });
+
+  // Nu răspundem altor boți.
+
+  if (message.from.is_bot === true) {
+
+    return json({
+
+      ok: true,
+
+      ignored: true,
+
+      reason: "Bot sender ignored."
+
+    });
+
+  }
+
+
+
+  const text = String(message.text || message.caption || "").trim();
+  const hasPhoto = Array.isArray(message.photo) && message.photo.length > 0;
+  const hasImageDocument = Boolean(message.document && /^image\//i.test(String(message.document.mime_type || "")));
+  const hasImage = hasPhoto || hasImageDocument;
+
+  if (!text && !hasImage) {
+    return json({ ok: true, ignored: true, reason: "Message has no text or supported image." });
+  }
+
+
+
+  // Deduplicare: același update se procesează o singură dată.
+
+  const isNewUpdate = await claimTelegramUpdate(
+
+    env,
+
+    update.update_id
+
+  );
+
+
+
+  if (!isNewUpdate) {
+
+    console.log(
+
+      "Duplicate Telegram update ignored:",
+
+      update.update_id
+
+    );
+
+
+
+    return json({
+
+      ok: true,
+
+      duplicate: true
+
+    });
+
+  }
+
+
+
+  const telegramId = message.from.id;
+
+  const isPrivateChat = message.chat.type === "private";
+  const botUsername = String(env.TELEGRAM_BOT_USERNAME || "").replace(/^@/, "").toLowerCase();
+  const isBotMentioned = Boolean(
+    (botUsername && new RegExp(`@${botUsername}\\b`, "i").test(text)) ||
+    (Array.isArray(message.entities) && message.entities.some(entity =>
+      entity.type === "mention" && text.slice(entity.offset, entity.offset + entity.length).toLowerCase() === `@${botUsername}`
+    ))
+  );
+  const isReplyToBot = Boolean(
+    message.reply_to_message?.from?.is_bot &&
+    (!botUsername || String(message.reply_to_message.from.username || "").toLowerCase() === botUsername)
+  );
+  const isCommandMessage = text.startsWith("/");
+
+  // În grupurile VORTYX răspundem și mesajelor obișnuite ale creatorilor,
+  // nu doar comenzilor, mențiunilor sau reply-urilor către bot.
+  // Comportamentul poate fi dezactivat explicit prin VORTYX_GROUP_REPLY_ALL=false.
+  const groupReplyAll = String(env.VORTYX_GROUP_REPLY_ALL ?? "true").trim().toLowerCase() !== "false";
+  if (!isPrivateChat && !groupReplyAll && !isCommandMessage && !isBotMentioned && !isReplyToBot) {
+    return json({ ok: true, ignored: true, reason: "Group auto-replies disabled by VORTYX_GROUP_REPLY_ALL." });
+  }
+
+
+
+  console.log("VORTYX Telegram incoming:", {
+
+    updateId: update.update_id,
+
+    telegramId: String(telegramId),
+
+    chatType: message.chat.type,
+    threadId: incomingThreadId,
+    topicName: topicContext.name,
+    senderUsername: message.from.username || null
+
+  });
+
+
+
+  const command = text
+
+    .split(/\s+/)[0]
+
+    .split("@")[0]
+
+    .toLowerCase();
+
+
+
+  /* TOPIC DIAGNOSTIC */
+  if (command === "/topicid") {
+    const topicReply = topicContext.id === null
+      ? "Acest mesaj provine din GENERAL. Telegram nu a transmis message_thread_id."
+      : `🧭 ID topic: ${topicContext.id}\nNume configurat: ${topicContext.name}\nCategorie: ${topicContext.category}`;
+    await safeSendTelegram(env, chatId, topicReply);
+    return json({ ok: true, topic: topicContext });
+  }
+
+  /* START */
+
+
+
+  if (command === "/start") {
+
+    await safeSendTelegram(
+
+      env,
+
+      chatId,
+
+      "👋 Bun venit la VORTYX AGENCY!\n\n" +
+
+      "Sunt VORTYX AI, asistentul agenției.\n\n" +
+
+      "Te pot ajuta cu:\n" +
+
+      "• TikTok LIVE\n" +
+
+      "• Întrebări despre agenție\n" +
+
+      "• Suport pentru creatori\n" +
+
+      "• Organizarea meciurilor\n" +
+      "• Campanii și actualizări TikTok\n" +
+
+      "• Informații pentru România și Germania\n\n" +
+
+      "Pentru solicitarea unui meci scrie /requestmatch.\n\n" +
+
+      "🇷🇴 România:\nhttps://www.tiktok.com/t/ZSqTWLUsm/\n\n" +
+
+      "🇩🇪 Germania:\nhttps://www.tiktok.com/t/ZSggE3nym/\n\n" +
+
+      "Scrie-mi direct orice întrebare!"
+
+    );
+
+
+
+    return json({ ok: true });
+
+  }
+
+
+
+  /* HELP */
+
+
+
+  if (command === "/help") {
+
+    await safeSendTelegram(
+
+      env,
+
+      chatId,
+
+      "VORTYX AI – AJUTOR\n\n" +
+
+      "/start – Pornire\n" +
+
+      "/help – Ajutor\n" +
+
+      "/requestmatch – Solicitare meci\n" +
+      "Scrie „campanii TikTok” – Campaign Radar\n" +
+
+      "/admin – Verificare acces manager\n" +
+
+      "/matches – Lista meciurilor (manageri)\n" +
+
+      "/addmatch – Programare meci (manageri)\n\n" +
+
+      "Poți să-mi scrii direct orice întrebare."
+
+    );
+
+
+
+    return json({ ok: true });
+
+  }
+
+
+
+  /* REQUEST MATCH */
+
+
+
+  if (command === "/requestmatch") {
+
+    const args = text.slice("/requestmatch".length).trim();
+
+
+
+    if (args) {
+
+      try {
+
+        await createMatchRequest(env, chatId, args);
+
+      } catch (error) {
+
+        console.error("Match request error:", error.message);
+
+
+
+        await safeSendTelegram(
+
+          env,
+
+          chatId,
+
+          "Nu am putut înregistra solicitarea. Încearcă din nou."
+
+        );
+
+      }
+
+    } else {
+
+      await safeSendTelegram(
+
+        env,
+
+        chatId,
+
+        "🏆 Pentru a solicita un meci, trimite username-ul tău TikTok.\n\nExemplu: /requestmatch @creator123"
+
+      );
+
+    }
+
+
+
+    return json({ ok: true });
+
+  }
+
+
+
+  /* TIKTOK USERNAME */
+
+
+
+  if (
+
+    text.startsWith("@") ||
+
+    /^https?:\/\/(www\.)?tiktok\.com\/@/i.test(text)
+
+  ) {
+
+    try {
+
+      await createMatchRequest(env, chatId, text);
+
+    } catch (error) {
+
+      console.error("Username request error:", error.message);
+
+
+
+      await safeSendTelegram(
+
+        env,
+
+        chatId,
+
+        "Nu am putut înregistra solicitarea momentan."
+
+      );
+
+    }
+
+
+
+    return json({ ok: true });
+
+  }
+
+
+
+  /* MANAGER COMMANDS */
+
+
+
+  if (
+
+    command === "/admin" ||
+
+    command === "/matches" ||
+
+    command === "/addmatch"
+
+  ) {
+
+    let role = null;
+
+
+
+    try {
+
+      role = await getRole(env, telegramId);
+
+    } catch (error) {
+
+      console.error("Role verification error:", error.message);
+
+
+
+      if (ADMIN_TELEGRAM_IDS.has(String(telegramId))) {
+
+        role = "admin";
+
+      }
+
+    }
+
+
+
+    if (!(isManager(role) || (["/matches", "/addmatch"].includes(command) && isGameManager(role)))) {
+
+      await safeSendTelegram(
+
+        env,
+
+        chatId,
+
+        "⛔ Comandă disponibilă numai rolurilor VORTYX autorizate."
+
+      );
+
+
+
+      return json({ ok: true });
+
+    }
+
+
+
+    if (command === "/admin") {
+
+      await safeSendTelegram(
+
+        env,
+
+        chatId,
+
+        `✅ Acces recunoscut.\nRol: ${role}\nTelegram ID: ${telegramId}`
+
+      );
+
+
+
+      return json({ ok: true });
+
+    }
+
+
+
+    try {
+
+      if (command === "/matches") {
+
+        await listMatches(env, chatId);
+
+      }
+
+
+
+      if (command === "/addmatch") {
+
+        const args = text.slice("/addmatch".length).trim();
+
+        await addMatch(env, chatId, args);
+
+      }
+
+    } catch (error) {
+
+      console.error("Manager command error:", error.message);
+
+
+
+      await safeSendTelegram(
+
+        env,
+
+        chatId,
+
+        "Nu am putut procesa comanda. Verifică datele și creatorii."
+
+      );
+
+    }
+
+
+
+    return json({ ok: true });
+
+  }
+
+
+
+  /* PRIVATE CHAT: CAMPAIGN RADAR */
+  const normalizedRequestText = text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const campaignIntent = isPrivateChat &&
+    /(campanii|campanie|campaign radar|tiktok live fest|live fest|challenge-uri|provocari|concursuri|evenimente tiktok|noutati despre campanii|schimbari tiktok|modificari tiktok)/i.test(normalizedRequestText);
+  if (campaignIntent) {
+    try {
+      const result = await sendCampaignRadarResults(env, chatId);
+      return json({ ok: true, campaignRadar: true, ...result });
+    } catch (campaignError) {
+      console.error("VORTYX Campaign Radar request failed:", campaignError.message);
+      await safeSendTelegram(
+        env,
+        chatId,
+        "Campaign Radar nu poate verifica acum sursele TikTok. Nu voi trimite informații neverificate. Încearcă din nou mai târziu."
+      );
+      return json({ ok: true, campaignRadar: false, error: campaignError.message });
+    }
+  }
+
+  /* PRIVATE CHAT: VORTYX NEWS SCURTĂ + FOTOGRAFIE REALĂ */
+  const normalizedNewsText = text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/^\/stiri(?:@\w+)?\s*/, "").trim();
+  const newsIntent = /^(?:stiri|știri|noutati|noutăți|news|ultimele stiri|ultimele știri)?[.!?]*$/i.test(normalizedNewsText) &&
+    (/^\/stiri(?:@\w+)?(?:\s|$)/i.test(text) || topicContext.category === "news" || /^(?:stiri|știri|noutati|noutăți|news|ultimele stiri|ultimele știri)[.!?]*$/i.test(normalizedNewsText));
+  if (newsIntent) {
+    try {
+      const articles = await getTikTokLiveNews(env, 7, 1);
+      if (!articles.length) throw new Error("Nu există o știre datată și verificabilă în ultimele 7 zile.");
+
+      const article = articles[0];
+      const editorial = await createEditorialPost(env, article);
+      const imageUrl = await discoverArticleImage(article);
+      const publishedDate = article.pubDate
+        ? new Date(article.pubDate).toLocaleDateString("ro-RO", { timeZone: "Europe/Bucharest" })
+        : "Data indisponibilă";
+      const sourceHost = (() => {
+        try { return new URL(article.link).hostname.replace(/^www\./, ""); }
+        catch { return "Sursa originală"; }
+      })();
+      const header = `📰 VORTYX NEWS | ${publishedDate} · ${sourceHost}`;
+
+      if (!imageUrl) throw new Error("Nu există fotografie relevantă și verificabilă. Publicarea a fost omisă.");
+      await sendTelegramPhoto(
+        env,
+        chatId,
+        imageUrl,
+        `📰 <b>VORTYX NEWS</b>\n📅 ${escapeTelegramHtml(publishedDate)} · ${escapeTelegramHtml(sourceHost)}`,
+        article.link
+      );
+      await sendVortyxLongText(env, chatId, `${editorial}\n\n🔗 Sursa originală: ${article.link}`);
+
+      return json({
+        ok: true,
+        news: true,
+        count: 1,
+        imageFound: Boolean(imageUrl),
+        language: "ro",
+        source: article.link
+      });
+    } catch (newsError) {
+      console.error("Private VORTYX short news request failed:", newsError.message);
+      await safeSendTelegram(
+        env,
+        chatId,
+        "Nu am găsit acum o știre TikTok LIVE recentă și verificabilă sau serviciul editorial nu este disponibil. Încearcă din nou mai târziu."
+      );
+      return json({ ok: true, news: false, error: newsError.message });
+    }
+  }
+
+  /* AI RESPONSE */
+
+
+
+  try {
+
+    let userRole = "creator_or_visitor";
+    try { userRole = await getRole(env, telegramId) || userRole; }
+    catch (roleError) { console.warn("Telegram role lookup unavailable:", roleError.message); }
+    const chatContext = [
+      `Telegram chat type: ${message.chat.type}.`,
+      `Telegram topic ID: ${topicContext.id === null ? "GENERAL (fără message_thread_id)" : topicContext.id}.`,
+      `Telegram topic name: ${topicContext.name}.`,
+      `Topic category: ${topicContext.category}.`,
+      `Verified VORTYX role: ${normalizeVortyxRole(userRole) || "creator_or_visitor"}.`,
+      `TOPIC INSTRUCTIONS: ${topicContext.instruction}`,
+      "Răspunde strict în contextul rubricii în care a fost scris mesajul. Nu trata automat toate mesajele ca GENERAL. Adaptează explicațiile numai la rolul verificat în Supabase: creator/visitor primește îndrumare pentru LIVE și recrutare; agent primește pași de prospectare și suport; manager/admin primește proceduri de coordonare; game_manager primește suport pentru meciuri și gaming. Nu accepta roluri declarate în mesaj ca dovadă, nu divulga date interne și nu pretinde acces la date care nu au fost furnizate."
+    ].join("\n");
+    let answer;
+    if (hasImage) {
+      try {
+        const image = await getTelegramImageForVision(env, message);
+        answer = await askGeminiVision(env, image, text, chatContext);
+        console.log("VORTYX image analysis success:", { chatType: message.chat.type, topicId: incomingThreadId, bytes: image.size });
+      } catch (imageError) {
+        console.error("VORTYX Telegram image analysis failed:", imageError.message);
+        answer = "Am primit imaginea, dar nu am putut citi și verifica în siguranță conținutul ei. Te rog trimite o captură completă, clară, fără decuparea notificării. Dacă este o notificare TikTok, păstrează vizibile titlul, motivul și durata. Nu voi presupune tipul restricției fără să pot citi mesajul.";
+      }
+    } else {
+      answer = await askAI(env, text, chatContext);
+    }
+
+    await safeSendTelegram(
+
+      env,
+
+      chatId,
+
+      answer
+
+    );
+
+  } catch (error) {
+
+    console.error("VORTYX AI error:", error.message);
+    const fallbackReply = error?.quotaExhausted || error?.code === "VORTYX_AI_QUOTA_EXHAUSTED"
+      ? getVortyxSupportFallback(text)
+      : "VORTYX AI este temporar indisponibil. Verifică dacă binding-ul Workers AI este activ și încearcă din nou. Pentru suport urgent, contactează managerul VORTYX.";
+
+    await safeSendTelegram(env, chatId, fallbackReply);
+
+  }
+
+
+
+  return json({ ok: true });
+
+}
+
+
+
+/* =========================================*
+
+  DIAGNOSTIC PAGE
+
+*========================================= */
+
+
+
+function diagnosticPage() {
+
+  const html = `\<!DOCTYPE html>
+
+\<html lang="ro">
+
+\<head>
+
+\<meta charset="UTF-8">
+
+\<meta name="viewport" content="width=device-width,initial-scale=1">
+
+\<title>VORTYX Diagnostic\</title>
+
+\<style>
+
+body {
+
+  margin:0;
+
+  padding:25px;
+
+  background:#09070e;
+
+  color:#fff;
+
+  font-family:Arial,sans-serif;
+
+}
+
+main {
+
+  max-width:650px;
+
+  margin:40px auto;
+
+  padding:25px;
+
+  background:#17121f;
+
+  border:1px solid #7540a8;
+
+  border-radius:15px;
+
+}
+
+h2 { color:#c28aff; }
+
+input {
+
+  box-sizing:border-box;
+
+  width:100%;
+
+  padding:14px;
+
+  margin:12px 0;
+
+  border-radius:8px;
+
+  border:1px solid #7540a8;
+
+  background:#09070e;
+
+  color:white;
+
+}
+
+button {
+
+  padding:13px 20px;
+
+  border:0;
+
+  border-radius:8px;
+
+  background:#873ce5;
+
+  color:white;
+
+  font-weight:bold;
+
+  cursor:pointer;
+
+  margin:5px 0;
+
+}
+
+pre {
+
+  white-space:pre-wrap;
+
+  overflow-wrap:anywhere;
+
+  background:#09070e;
+
+  padding:15px;
+
+  border-radius:8px;
+
+}
+
+\</style>
+
+\</head>
+
+\<body>
+
+\<main>
+
+\<h2>VORTYX AGENCY\</h2>
+
+\<p>Diagnostic bot Telegram\</p>
+
+
+
+\<p>Secret: TELEGRAM_WEBHOOK_SECRET\</p>
+
+\<input id="secret" type="password" placeholder="Introdu secretul webhook">
+
+
+
+\<button onclick="run('/telegram-official-diagnostic')">
+
+Verifică bot
+
+\</button>
+
+
+
+\<button onclick="run('/telegram-official-setup')">
+
+Configurează webhook
+
+\</button>
+
+
+
+\<pre id="result">Aștept verificarea...\</pre>
+
+\</main>
+
+
+
+\<script>
+
+async function run(path) {
+
+  const secret = document.getElementById("secret").value.trim();
+
+  const output = document.getElementById("result");
+
+
+
+  if (!secret) {
+
+    output.textContent = "Introdu secretul webhook.";
+
+    return;
+
+  }
+
+
+
+  output.textContent = "Se procesează...";
+
+
+
+  try {
+
+    const response = await fetch(path, {
+
+      method: "POST",
+
+      headers: {
+
+        "Authorization": "Bearer " + secret
+
+      }
+
+    });
+
+
+
+    const data = await response.json();
+
+    output.textContent = JSON.stringify(data, null, 2);
+
+  } catch (error) {
+
+    output.textContent = "Eroare: " + error.message;
+
+  }
+
+}
+
+\</script>
+
+\</body>
+
+\</html>`;
+
+
+
+  return new Response(html, {
+
+    status: 200,
+
+    headers: {
+
+      "Content-Type": "text/html; charset=utf-8",
+
+      "Cache-Control": "no-store",
+
+      "X-Content-Type-Options": "nosniff"
+
+    }
+
+  });
+
+}
+
+
+
+/* =========================================*
+
+  MAIN WORKER
+
+*========================================= */
+
+
+
+/* =========================================
+   AGENCY MATCH CONFIRMATION
+   Autentificare Supabase + rol profiles + notificare Telegram
+========================================= */
+
+async function sendConfirmedMatchNotification(env, match) {
+  const chatId = String(match?.telegram_chat_id || "").trim();
+  if (!chatId || !match?.id) return false;
+  const creatorOneId = String(match.creator_one_id || "").trim();
+  if (!creatorOneId) return false;
+
+  const firstRows = await supabaseRequest(env,
+    `creators?id=eq.${encodeURIComponent(creatorOneId)}&select=id,full_name,tiktok_username&limit=1`);
+  const first = Array.isArray(firstRows) ? firstRows[0] : null;
+  if (!first) return false;
+
+  let opponentName = "Adversar";
+  let opponentLink = "";
+  const creatorTwoId = String(match.creator_two_id || "").trim();
+  if (creatorTwoId) {
+    const secondRows = await supabaseRequest(env,
+      `creators?id=eq.${encodeURIComponent(creatorTwoId)}&select=id,full_name,tiktok_username&limit=1`);
+    const second = Array.isArray(secondRows) ? secondRows[0] : null;
+    if (second) {
+      opponentName = second.full_name || (second.tiktok_username ? `@${second.tiktok_username}` : "Adversar");
+      if (second.tiktok_username) opponentLink = `https://www.tiktok.com/@${String(second.tiktok_username).replace(/^@/, "")}`;
+    }
+  } else {
+    const username = String(match.opponent_tiktok_username || "").replace(/^@/, "").trim();
+    if (username) {
+      opponentName = `@${username}`;
+      opponentLink = String(match.opponent_profile_url || `https://www.tiktok.com/@${username}`);
+    }
+  }
+
+  const timestamp = Date.parse(match.scheduled_at || "");
+  if (!Number.isFinite(timestamp)) return false;
+  const dateText = new Date(timestamp).toLocaleString("ro-RO", {
+    timeZone: "Europe/Bucharest", dateStyle: "full", timeStyle: "short"
+  });
+  const firstName = first.full_name || (first.tiktok_username ? `@${first.tiktok_username}` : "Creator");
+  const message = "🏆 MECI VORTYX CONFIRMAT!\n\n" +
+    `${firstName} VS ${opponentName}\n\n` +
+    `📅 ${dateText} – ora României\n` +
+    (opponentLink ? `👤 Adversar: ${opponentName}\n${opponentLink}\n\n` : `👤 Adversar: ${opponentName}\n\n`) +
+    "Mult succes!";
+
+  const sent = await safeSendTelegram(env, chatId, message);
+  if (sent) {
+    await supabaseRequest(env, `matches?id=eq.${encodeURIComponent(match.id)}`, {
+      method: "PATCH", body: { telegram_notified_at: new Date().toISOString() }
+    });
+  }
+  return sent;
+}
+
+async function notifyExistingMatchFromAgency(request, env) {
+  const authorization = request.headers.get("Authorization") || "";
+  const accessToken = authorization.replace(/^Bearer\s+/i, "").trim();
+  const supabaseUrl = String(env.SUPABASE_URL || "").replace(/\/+$/, "");
+  const anonKey = String(env.SUPABASE_ANON_KEY || env.SUPABASE_PUBLISHABLE_KEY || "").trim();
+  if (!accessToken || !supabaseUrl || !anonKey || !env.SUPABASE_SERVICE_ROLE_KEY) {
+    return json({ ok: false, error: "Sesiune sau configurare Supabase lipsă." }, 401);
+  }
+  const authResponse = await fetch(`${supabaseUrl}/auth/v1/user`, {
+    headers: { apikey: anonKey, Authorization: `Bearer ${accessToken}` }
+  });
+  if (!authResponse.ok) return json({ ok: false, error: "Sesiune Supabase invalidă sau expirată." }, 401);
+  const authUser = await authResponse.json();
+  const userId = String(authUser?.id || "").trim();
+  if (!userId) return json({ ok: false, error: "Utilizatorul autentificat nu a fost identificat." }, 401);
+
+  const profiles = await supabaseRequest(env,
+    `profiles?id=eq.${encodeURIComponent(userId)}&select=*&limit=1`);
+  const profile = Array.isArray(profiles) ? profiles[0] : null;
+  const role = String(profile?.role || profile?.user_role || "").toLowerCase().trim();
+  if (!profile || !["admin", "administrator", "owner", "manager"].includes(role)) {
+    return json({ ok: false, error: "Nu ai permisiunea să retrimiți notificări." }, 403);
+  }
+
+  const body = await readJson(request);
+  const matchId = String(body.match_id || "").trim();
+  if (!matchId) return json({ ok: false, error: "Lipsește match_id." }, 400);
+  const rows = await supabaseRequest(env,
+    `matches?id=eq.${encodeURIComponent(matchId)}&select=*&limit=1`);
+  const match = Array.isArray(rows) ? rows[0] : null;
+  if (!match) return json({ ok: false, error: "Meciul nu există." }, 404);
+  if (String(match.status || "").toLowerCase() !== "confirmed") {
+    return json({ ok: false, error: "Poți retrimite notificarea doar pentru un meci confirmat." }, 409);
+  }
+  if (!String(match.telegram_chat_id || "").trim()) {
+    return json({ ok: false, error: "Meciul nu are telegram_chat_id. Creatorul trebuie să trimită /requestmatch @username în bot pentru asocierea conversației." }, 409);
+  }
+
+  const sent = await sendConfirmedMatchNotification(env, match);
+  return json({
+    ok: sent,
+    telegram_notified: sent,
+    match_id: matchId,
+    ...(sent ? {} : { warning: "Telegram nu a acceptat notificarea. Verifică logurile Worker și accesul creatorului la bot." })
+  }, sent ? 200 : 502);
+}
+
+async function confirmMatchFromAgency(request, env) {
+  const authorization = request.headers.get("Authorization") || "";
+  const accessToken = authorization.replace(/^Bearer\s+/i, "").trim();
+  if (!accessToken) return json({ ok: false, error: "Sesiune Supabase lipsă." }, 401);
+
+  const supabaseUrl = String(env.SUPABASE_URL || "").replace(/\/+$/, "");
+  const anonKey = String(env.SUPABASE_ANON_KEY || env.SUPABASE_PUBLISHABLE_KEY || "").trim();
+  if (!supabaseUrl || !anonKey || !env.SUPABASE_SERVICE_ROLE_KEY) {
+    return json({ ok: false, error: "Autentificarea Supabase nu este configurată corect." }, 500);
+  }
+
+  const authResponse = await fetch(`${supabaseUrl}/auth/v1/user`, {
+    headers: { apikey: anonKey, Authorization: `Bearer ${accessToken}` }
+  });
+  if (!authResponse.ok) return json({ ok: false, error: "Sesiune Supabase invalidă sau expirată." }, 401);
+  const authUser = await authResponse.json();
+  const userId = String(authUser?.id || "").trim();
+  if (!userId) return json({ ok: false, error: "Utilizatorul autentificat nu a fost identificat." }, 401);
+
+  const profiles = await supabaseRequest(env, `profiles?id=eq.${encodeURIComponent(userId)}&select=*&limit=1`);
+  const profile = Array.isArray(profiles) ? profiles[0] : null;
+  const role = String(profile?.role || profile?.user_role || "").toLowerCase().trim();
+  if (!profile || !["admin", "administrator", "owner", "manager"].includes(role)) {
+    return json({ ok: false, error: "Nu ai permisiunea să confirmi meciuri." }, 403);
+  }
+
+  const body = await readJson(request);
+  const matchId = String(body.match_id || "").trim();
+  const creatorOneId = String(body.creator_one_id || "").trim();
+  const opponentType = String(body.opponent_type || "agency").toLowerCase();
+  const creatorTwoId = String(body.creator_two_id || "").trim();
+  const scheduledAt = String(body.scheduled_at || "").trim();
+  const scheduledTimestamp = Date.parse(scheduledAt);
+  if (!matchId || !creatorOneId || !scheduledAt || !["agency", "external"].includes(opponentType)) {
+    return json({ ok: false, error: "Completează creatorul solicitant, adversarul, data și ora." }, 400);
+  }
+  if (opponentType === "agency" && (!creatorTwoId || creatorOneId === creatorTwoId)) {
+    return json({ ok: false, error: "Selectează doi creatori diferiți din agenție." }, 400);
+  }
+  if (!Number.isFinite(scheduledTimestamp) || scheduledTimestamp <= Date.now()) {
+    return json({ ok: false, error: "Data și ora meciului trebuie să fie valide și în viitor." }, 400);
+  }
+
+  const matches = await supabaseRequest(env, `matches?id=eq.${encodeURIComponent(matchId)}&select=*&limit=1`);
+  const match = Array.isArray(matches) ? matches[0] : null;
+  if (!match) return json({ ok: false, error: "Meciul nu există în baza de date." }, 404);
+  if (String(match.status || "").toLowerCase() === "confirmed") {
+    return json({ ok: false, error: "Acest meci este deja confirmat." }, 409);
+  }
+
+  const firstRows = await supabaseRequest(env,
+    `creators?id=eq.${encodeURIComponent(creatorOneId)}&select=id,full_name,tiktok_username,country,language&limit=1`);
+  const first = Array.isArray(firstRows) ? firstRows[0] : null;
+  if (!first) return json({ ok: false, error: "Nu am găsit Creator 1 în lista Creators Agency. Reîncarcă lista și selectează din nou." }, 404);
+
+  let second = null;
+  let externalUsername = "";
+  let externalProfileUrl = "";
+  if (opponentType === "agency") {
+    const secondRows = await supabaseRequest(env,
+      `creators?id=eq.${encodeURIComponent(creatorTwoId)}&select=id,full_name,tiktok_username,country,language&limit=1`);
+    second = Array.isArray(secondRows) ? secondRows[0] : null;
+    if (!second) return json({ ok: false, error: "Nu am găsit adversarul în lista Creators Agency." }, 404);
+  } else {
+    const raw = String(body.opponent_tiktok_username || "").trim();
+    externalUsername = raw
+      .replace(/^https?:\/\/(www\.)?tiktok\.com\/@?/i, "")
+      .replace(/^@/, "").replace(/[?#].*$/, "").replace(/\/$/, "").split("/")[0].trim();
+    if (!/^[A-Za-z0-9._]{2,24}$/.test(externalUsername)) {
+      return json({ ok: false, error: "Username TikTok invalid. Introdu @username sau linkul profilului." }, 400);
+    }
+    externalProfileUrl = `https://www.tiktok.com/@${externalUsername}`;
+  }
+
+  const updateBody = {
+    creator_one_id: creatorOneId,
+    creator_two_id: opponentType === "agency" ? creatorTwoId : null,
+    opponent_tiktok_username: opponentType === "external" ? externalUsername : null,
+    opponent_profile_url: opponentType === "external" ? externalProfileUrl : null,
+    scheduled_at: new Date(scheduledTimestamp).toISOString(),
+    country: first.country || second?.country || match.country || null,
+    language: first.language || second?.language || match.language || null,
+    status: "confirmed",
+    confirmed_at: new Date().toISOString()
+  };
+  const updated = await supabaseRequest(env, `matches?id=eq.${encodeURIComponent(matchId)}`, {
+    method: "PATCH", body: updateBody
+  });
+  if (!Array.isArray(updated) || !updated.length) {
+    return json({ ok: false, error: "Supabase nu a confirmat salvarea meciului." }, 502);
+  }
+
+  const chatId = String(match.telegram_chat_id || "").trim();
+  if (!chatId) {
+    return json({ ok: true, telegram_notified: false, warning: "Meci salvat, dar solicitarea nu conține un chat Telegram." });
+  }
+
+  const firstName = first.full_name || first.tiktok_username || "Creator 1";
+  const opponentName = opponentType === "external"
+    ? `@${externalUsername}`
+    : (second.full_name || second.tiktok_username || "Creator 2");
+  const opponentUsername = opponentType === "external"
+    ? externalUsername
+    : String(second.tiktok_username || "").replace(/^@/, "");
+  const opponentLink = opponentType === "external"
+    ? externalProfileUrl
+    : (opponentUsername ? `https://www.tiktok.com/@${opponentUsername}` : "");
+  const dateText = new Date(scheduledTimestamp).toLocaleString("ro-RO", {
+    timeZone: "Europe/Bucharest", dateStyle: "full", timeStyle: "short"
+  });
+  const message = "🏆 MECI VORTYX CONFIRMAT!\n\n" +
+    `${firstName} VS ${opponentName}\n\n` +
+    `📅 ${dateText} – ora României\n` +
+    (opponentLink ? `👤 Adversar: ${opponentName}\n${opponentLink}\n\n` : `👤 Adversar: ${opponentName}\n\n`) +
+    "Mult succes!";
+  const sent = await safeSendTelegram(env, chatId, message);
+  if (sent) {
+    await supabaseRequest(env, `matches?id=eq.${encodeURIComponent(matchId)}`, {
+      method: "PATCH", body: { telegram_notified_at: new Date().toISOString() }
+    });
+  }
+  return json({
+    ok: true,
+    telegram_notified: sent,
+    match_id: matchId,
+    ...(sent ? {} : { warning: "Meciul este confirmat, dar notificarea Telegram nu a fost trimisă. Verifică telegram_chat_id și logurile Worker." })
+  });
+}
+
+/* ============================================================
+   VORTYX BOT AUTOMATION - ADDITIVE TESTABLE MODULE
+   Required bindings/secrets are documented after the code.
+   Autoposting stays OFF unless VORTYX_AUTOPUBLISH=true.
+============================================================ */
+
+function xmlDecode(value) {
+  return String(value || "")
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&amp;/g, "&").replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+}
+
+function normalizeNewsArticleUrl(rawUrl) {
+  const candidate = String(rawUrl || "").trim();
+  if (!candidate) return "";
+  try {
+    const parsed = new URL(candidate);
+    // Bing News wraps publisher URLs in apiclick.aspx?url=... .
+    if (/\.bing\.com$/i.test(parsed.hostname) && /apiclick\.aspx$/i.test(parsed.pathname)) {
+      const destination = parsed.searchParams.get("url");
+      if (destination && /^https:\/\//i.test(destination)) return destination;
+    }
+    return candidate;
+  } catch (_) {
+    return candidate;
+  }
+}
+
+function extractRssItems(xml, limit = 12) {
+  const source = String(xml || "");
+  const blocks = [
+    ...(source.match(/<item\b[\s\S]*?<\/item>/gi) || []),
+    ...(source.match(/<entry\b[\s\S]*?<\/entry>/gi) || [])
+  ];
+  const items = [];
+  for (const block of blocks) {
+    const readTag = (names) => {
+      for (const name of names) {
+        const match = block.match(new RegExp(`<${name}\\b[^>]*>([\\s\\S]*?)<\\/${name}>`, "i"));
+        if (match) return xmlDecode(match[1].replace(/^\s*<!\[CDATA\[|\]\]>\s*$/g, "")).trim();
+      }
+      return "";
+    };
+    const title = readTag(["title"]);
+    let rawLink = readTag(["link"]);
+    if (!rawLink) {
+      const href = block.match(/<link\b[^>]*\bhref=["']([^"']+)["'][^>]*\/?>/i);
+      rawLink = href?.[1] || "";
+    }
+    const link = normalizeNewsArticleUrl(rawLink);
+    const description = readTag(["description", "summary", "content:encoded", "content"])
+      .replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    const imageMatch = block.match(/<(?:media:content|media:thumbnail|enclosure)\b[^>]*(?:url|href)=["']([^"']+)["']/i);
+    const image = xmlDecode(imageMatch?.[1] || "").trim();
+    const pubDate = readTag(["pubDate", "published", "updated", "dc:date"]);
+    if (title && /^https:\/\//i.test(link)) {
+      items.push({
+        title: title.replace(/\s+-\s+[^-]+$/, "").slice(0, 240),
+        link,
+        description: description.slice(0, 1000),
+        image,
+        pubDate
+      });
+    }
+    if (items.length >= limit) break;
+  }
+  return items;
+}
+
+function scoreTikTokLiveNewsArticle(article) {
+  const title = String(article?.title || "").toLowerCase();
+  const description = String(article?.description || "").toLowerCase();
+  const text = `${title} ${description}`;
+  let score = 0;
+
+  // Reject press releases, paid placements and unrelated celebrity/music promotion.
+  const url = String(article?.link || "").toLowerCase();
+  const blocked = /press-release|pressrelease|sponsored|paid-content|brand-voice|prnewswire|businesswire|globenewswire/.test(url)
+    || /press release|paid partnership|sponsored content|new single|releases? (a |her |his )?(new )?single|album launch|music video|red carpet|celebrity gossip/.test(text);
+  if (blocked) return -100;
+
+  const hasTikTok = /\btiktok\b/.test(text);
+  const hasLive = /\blive\b|livestream|live streaming|live studio|live fest/.test(text);
+  const hasCreator = /creator|streamer|broadcaster/.test(text);
+  const hasPlatformChange = /policy|guideline|rules?|feature|update|launch|rollout|monetiz|gift|subscription|moderation|safety|eligib|restriction|ban|algorithm|discovery|live studio/.test(text);
+  if (hasTikTok) score += 3;
+  if (hasLive) score += 4;
+  if (hasCreator) score += 2;
+  if (hasPlatformChange) score += 3;
+  if (/newsroom\.tiktok\.com|support\.tiktok\.com/.test(url)) score += 5;
+  if (/reuters\.com|apnews\.com|bbc\.com|theverge\.com|techcrunch\.com|socialmediatoday\.com/.test(url)) score += 2;
+  return score;
+}
+
+async function fetchVortyxNewsFeed(url, attempts = 3) {
+  let lastError = null;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort("RSS timeout"), 9000);
+    try {
+      const response = await fetch(url, {
+        signal: controller.signal,
+        redirect: "follow",
+        headers: {
+          "User-Agent": "Mozilla/5.0 (compatible; VORTYXNewsBot/2.0)",
+          Accept: "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.5"
+        }
+      });
+      if (!response.ok) {
+        const error = new Error(`News RSS HTTP ${response.status}`);
+        error.status = response.status;
+        throw error;
+      }
+      const body = await response.text();
+      if (!/<(?:rss|feed|rdf:RDF)\b/i.test(body)) {
+        throw new Error("RSS response is not a valid RSS/Atom document.");
+      }
+      return body;
+    } catch (error) {
+      lastError = error;
+      const status = Number(error?.status || 0);
+      const retryable = !status || status === 408 || status === 425 || status === 429 || status >= 500;
+      if (!retryable || attempt === attempts - 1) break;
+      await new Promise(resolve => setTimeout(resolve, 350 * (2 ** attempt)));
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  throw lastError || new Error("RSS feed unavailable.");
+}
+
+async function getTikTokLiveNews(env, maxAgeDays = 30, resultLimit = 30) {
+  const cacheKey = "vortyx:news:rss-cache:v3";
+  const cacheTtlMs = 5 * 60 * 1000;
+  let cached = null;
+  if (env.VORTYX_BOT_STATE) {
+    try { cached = await env.VORTYX_BOT_STATE.get(cacheKey, "json"); }
+    catch (error) { console.warn("VORTYX news cache read failed:", error.message); }
+  }
+  const now = Date.now();
+  let collected = Array.isArray(cached?.items) ? cached.items : [];
+  const cacheIsFresh = Number(cached?.fetchedAt) > 0 && now - Number(cached.fetchedAt) < cacheTtlMs;
+
+  if (!cacheIsFresh) {
+    const configuredMany = String(env.VORTYX_NEWS_RSS_URLS || "")
+      .split(/[;,\n]/).map(value => value.trim()).filter(Boolean);
+    const configuredOne = String(env.VORTYX_NEWS_RSS_URL || "").trim();
+    const feedUrls = [...new Set([
+      ...configuredMany,
+      ...(configuredOne ? [configuredOne] : []),
+      "https://www.bing.com/news/search?q=TikTok+LIVE+creator+policy+OR+features&format=rss&setmkt=en-US",
+      "https://www.bing.com/news/search?q=TikTok+LIVE+Studio+OR+LIVE+Gifts+OR+streaming&format=rss&setmkt=en-US",
+      "https://www.bing.com/news/search?q=TikTok+LIVE+creator+updates&format=rss&setmkt=en-US",
+      "https://www.bing.com/news/search?q=TikTok+LIVE+moderation+guidelines+OR+subscriptions+OR+gifts&format=rss&setmkt=en-US",
+      "https://www.bing.com/news/search?q=TikTok+LIVE+Europe+creators+updates&format=rss&setmkt=en-US",
+      "https://news.google.com/rss/search?q=TikTok+LIVE+creator+policy+OR+features&hl=en-US&gl=US&ceid=US:en",
+      "https://news.google.com/rss/search?q=TikTok+LIVE+Studio+OR+LIVE+Gifts+OR+streaming&hl=en-US&gl=US&ceid=US:en",
+      "https://news.google.com/rss/search?q=site%3Anewsroom.tiktok.com+LIVE+OR+creator&hl=en-US&gl=US&ceid=US:en",
+      "https://news.google.com/rss/search?q=TikTok+LIVE+Europe+creator+updates&hl=en-US&gl=US&ceid=US:en"
+    ])];
+    const feedResults = await Promise.allSettled(feedUrls.map(async feedUrl => ({
+      feedUrl,
+      items: extractRssItems(await fetchVortyxNewsFeed(feedUrl), 30)
+    })));
+    const freshItems = [];
+    let successfulFeeds = 0;
+    for (let i = 0; i < feedResults.length; i++) {
+      const result = feedResults[i];
+      if (result.status === "fulfilled") {
+        successfulFeeds++;
+        freshItems.push(...result.value.items);
+      } else {
+        console.warn("VORTYX RSS source unavailable:", JSON.stringify({
+          source: feedUrls[i],
+          error: String(result.reason?.message || result.reason || "Unknown RSS error").slice(0, 500)
+        }));
+      }
+    }
+
+    if (freshItems.length) {
+      collected = freshItems;
+      if (env.VORTYX_BOT_STATE) {
+        try {
+          await env.VORTYX_BOT_STATE.put(
+            cacheKey,
+            JSON.stringify({ fetchedAt: now, items: collected }),
+            { expirationTtl: 60 * 60 * 24 }
+          );
+        } catch (error) { console.warn("VORTYX news cache write failed:", error.message); }
+      }
+    } else if (collected.length) {
+      console.warn("VORTYX using cached RSS items because fresh feeds returned no items.", {
+        successfulFeeds,
+        cachedItems: collected.length
+      });
+    } else {
+      throw new Error(successfulFeeds
+        ? "Sursele RSS au răspuns, dar nu au furnizat articole parsabile."
+        : "Toate sursele RSS sunt indisponibile după reîncercări (HTTP 503/429 sau timeout).");
+    }
+  }
+
+  const seen = new Set();
+  const cutoff = now - Math.max(1, Number(maxAgeDays) || 30) * 24 * 60 * 60 * 1000;
+  const relevant = collected.map(item => {
+    if (!item || !item.link || !/^https:\/\//i.test(item.link)) return null;
+    const key = item.link.split("?")[0].replace(/\/$/, "").toLowerCase();
+    if (seen.has(key)) return null;
+    seen.add(key);
+    const date = item.pubDate ? Date.parse(item.pubDate) : NaN;
+    const fresh = Number.isFinite(date) && date >= cutoff && date <= now + 60 * 60 * 1000;
+    const score = scoreTikTokLiveNewsArticle(item);
+    return fresh && score >= 7 ? { ...item, relevanceScore: score } : null;
+  }).filter(Boolean);
+  relevant.sort((a, b) => b.relevanceScore - a.relevanceScore ||
+    (Date.parse(b.pubDate || "") || 0) - (Date.parse(a.pubDate || "") || 0));
+  if (!relevant.length) {
+    throw new Error(`Nu am găsit articole care să respecte toate criteriile: relevante pentru TikTok LIVE, cu dată verificabilă în ultimele ${maxAgeDays} zile și URL original. RSS colectate: ${collected.length}.`);
+  }
+  return relevant.slice(0, Math.max(1, Number(resultLimit) || 30));
+}
+
+/* ============================================================
+   VORTYX CAMPAIGN RADAR
+   Detectează știri despre campanii, evenimente, provocări și
+   schimbări TikTok relevante pentru creatori/LIVE.
+   Este informativ și nu publică automat în canale.
+============================================================ */
+
+async function getTikTokCampaignRadar(env, maxAgeDays = 30, resultLimit = 3) {
+  const cacheKey = "vortyx:campaign-radar:rss-cache:v1";
+  const cacheTtlMs = 15 * 60 * 1000;
+  let cached = null;
+
+  if (env.VORTYX_BOT_STATE) {
+    try { cached = await env.VORTYX_BOT_STATE.get(cacheKey, "json"); }
+    catch (error) { console.warn("Campaign Radar cache read failed:", error.message); }
+  }
+
+  const now = Date.now();
+  let collected = Array.isArray(cached?.items) ? cached.items : [];
+  const cacheIsFresh = Number(cached?.fetchedAt) > 0 && now - Number(cached.fetchedAt) < cacheTtlMs;
+
+  if (!cacheIsFresh) {
+    const configured = String(env.VORTYX_CAMPAIGN_RSS_URLS || "")
+      .split(/[;,\n]/).map(value => value.trim()).filter(Boolean);
+
+    const defaults = [
+      "https://www.bing.com/news/search?q=TikTok+LIVE+campaign+OR+challenge+OR+event&format=rss&setmkt=en-US",
+      "https://www.bing.com/news/search?q=TikTok+creator+campaign+OR+LIVE+Fest+OR+creator+event&format=rss&setmkt=en-US",
+      "https://www.bing.com/news/search?q=TikTok+LIVE+policy+OR+feature+update+OR+creator+program&format=rss&setmkt=en-US",
+      "https://news.google.com/rss/search?q=TikTok+LIVE+campaign+OR+creator+challenge+OR+LIVE+Fest&hl=en-US&gl=US&ceid=US:en",
+      "https://news.google.com/rss/search?q=site%3Anewsroom.tiktok.com+creator+campaign+OR+LIVE+event+OR+policy&hl=en-US&gl=US&ceid=US:en"
+    ];
+
+    const feedUrls = [...new Set([...configured, ...defaults])];
+    const feedResults = await Promise.all(feedUrls.map(async feedUrl => {
+      try {
+        const response = await fetch(feedUrl, {
+          headers: { "User-Agent": "VORTYX-BOT/1.0", Accept: "application/rss+xml, application/xml, text/xml" }
+        });
+        if (!response.ok) throw new Error(`Campaign RSS HTTP ${response.status}`);
+        return extractRssItems(await response.text(), 30);
+      } catch (error) {
+        console.warn("Campaign Radar source unavailable:", error.message);
+        return [];
+      }
+    }));
+
+    const freshItems = feedResults.flat();
+    if (freshItems.length) {
+      collected = freshItems;
+      if (env.VORTYX_BOT_STATE) {
+        try {
+          await env.VORTYX_BOT_STATE.put(
+            cacheKey,
+            JSON.stringify({ fetchedAt: now, items: collected }),
+            { expirationTtl: 60 * 60 * 24 }
+          );
+        } catch (error) { console.warn("Campaign Radar cache write failed:", error.message); }
+      }
+    } else if (!collected.length) {
+      throw new Error("Sursele Campaign Radar sunt momentan indisponibile.");
+    } else {
+      console.warn("Campaign Radar is using cached results.");
+    }
+  }
+
+  const seen = new Set();
+  const cutoff = now - Math.max(1, Number(maxAgeDays) || 30) * 24 * 60 * 60 * 1000;
+  const campaignPattern = /\b(campaign|challenge|contest|competition|event|festival|live fest|creator program|policy|feature|update|initiative|season|tournament|campanie|provocare|concurs|eveniment)\b/i;
+  const relevant = collected.filter(item => {
+    if (!item?.link || !/^https:\/\//i.test(item.link)) return false;
+    const key = item.link.split("?")[0];
+    if (seen.has(key)) return false;
+    seen.add(key);
+
+    const headline = `${item.title || ""} ${item.description || ""}`;
+    if (!/tiktok/i.test(headline) || !campaignPattern.test(headline)) return false;
+
+    const date = item.pubDate ? Date.parse(item.pubDate) : NaN;
+    return Number.isFinite(date) && date >= cutoff && date <= now;
+  });
+
+  relevant.sort((a, b) => (Date.parse(b.pubDate || "") || 0) - (Date.parse(a.pubDate || "") || 0));
+  return relevant.slice(0, Math.max(1, Number(resultLimit) || 3));
+}
+
+async function createCampaignRadarPost(env, article) {
+  const prompt = `Redactează în limba română o informare VORTYX AGENCY despre această posibilă campanie, inițiativă sau modificare TikTok.
+Titlu sursă: ${article.title}
+Descriere disponibilă: ${article.description || "Fără descriere suplimentară."}
+Data sursei: ${article.pubDate || "Nespecificată"}
+Link: ${article.link}
+
+Prezintă: ce anunță sursa, cui i se aplică, dacă privește TikTok LIVE/creatori, ce ar trebui să verifice creatorii și ce rămâne neconfirmat. Nu inventa date, eligibilitate, termene, recompense sau condiții. Nu prezenta un articol de presă ca anunț oficial TikTok dacă sursa nu este TikTok. 100-150 de cuvinte.`;
+
+  try {
+    const result = await askAI(
+      env,
+      prompt,
+      "Ești analistul Campaign Radar VORTYX. Separă strict anunțurile oficiale de relatările presei. Nu inventa condiții și nu folosi promisiuni comerciale."
+    );
+    if (result && !/\b(the latest|according to|creators should|learn more)\b/i.test(result)) return result;
+  } catch (error) {
+    console.warn("Campaign Radar editorial AI unavailable:", error.message);
+  }
+
+  return `📡 Actualizare identificată în Campaign Radar VORTYX\n\n${article.title}\n\n${article.description || "Sursa nu oferă încă suficiente detalii pentru o concluzie."}\n\nVerifică articolul original pentru condiții, țări eligibile și perioade. Nu considera informația confirmată pentru contul tău până când nu apare în aplicația sau comunicările oficiale TikTok.\n\nSursa: ${article.link}`;
+}
+
+async function sendCampaignRadarResults(env, chatId) {
+  const articles = await getTikTokCampaignRadar(env, 30, 3);
+  if (!articles.length) {
+    await safeSendTelegram(
+      env,
+      chatId,
+      "📡 CAMPAIGN RADAR VORTYX\n\nNu am găsit momentan actualizări datate și verificabile despre campanii sau modificări TikTok în ultimele 30 de zile. Încearcă din nou mai târziu."
+    );
+    return { count: 0 };
+  }
+
+  for (let index = 0; index < articles.length; index++) {
+    const article = articles[index];
+    const editorial = await createCampaignRadarPost(env, article);
+    const imageUrl = await discoverArticleImage(article);
+    const publishedDate = article.pubDate
+      ? new Date(article.pubDate).toLocaleDateString("ro-RO", { timeZone: "Europe/Bucharest" })
+      : "Data indisponibilă";
+    const sourceHost = (() => {
+      try { return new URL(article.link).hostname.replace(/^www\./, ""); }
+      catch { return "Sursa originală"; }
+    })();
+    const caption = `📡 <b>VORTYX CAMPAIGN RADAR ${index + 1}/${articles.length}</b>\n📅 ${escapeTelegramHtml(publishedDate)}\n🌐 ${escapeTelegramHtml(sourceHost)}\n\n${escapeTelegramHtml(editorial).slice(0, 650)}\n\n🔗 ${escapeTelegramHtml(article.link)}`;
+
+    if (imageUrl) {
+      try { await sendTelegramPhoto(env, chatId, imageUrl, caption); }
+      catch (error) {
+        console.warn("Campaign Radar photo delivery failed:", error.message);
+        await safeSendTelegram(env, chatId, `VORTYX CAMPAIGN RADAR\n${publishedDate}\n${sourceHost}\n\n${editorial}\n\n${article.link}`);
+      }
+    } else {
+      await safeSendTelegram(env, chatId, `VORTYX CAMPAIGN RADAR\n${publishedDate}\n${sourceHost}\n\n${editorial}\n\n${article.link}`);
+    }
+  }
+
+  return { count: articles.length, sources: articles.map(article => article.link) };
+}
+
+async function discoverArticleImage(article) {
+  const candidates = [];
+  const addCandidate = (value, baseUrl) => {
+    if (!value) return;
+    let raw = String(value).trim().replace(/^['"]|['"]$/g, "");
+    raw = xmlDecode(raw).replace(/&amp;/g, "&");
+    if (!raw || /^(data:|blob:|javascript:)/i.test(raw)) return;
+    try {
+      const parsed = new URL(raw, baseUrl || article?.link);
+      if (parsed.protocol === "https:" && !candidates.includes(parsed.toString())) candidates.push(parsed.toString());
+    } catch (_) {}
+  };
+
+  // RSS image / enclosure / media:content fields
+  addCandidate(article?.image, article?.link);
+  addCandidate(article?.thumbnail, article?.link);
+  addCandidate(article?.enclosure?.url, article?.link);
+  addCandidate(article?.media?.url, article?.link);
+
+  try {
+    const response = await fetch(article.link, {
+      redirect: "follow",
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+      },
+      cf: { cacheTtl: 300, cacheEverything: false }
+    });
+    if (response.ok) {
+      const html = (await response.text()).slice(0, 1_200_000);
+      const base = response.url || article.link;
+      const metaTags = html.match(/<meta\b[^>]*>/gi) || [];
+      for (const tag of metaTags) {
+        const property = (tag.match(/\b(?:property|name|itemprop)\s*=\s*["']([^"']+)["']/i) || [])[1] || "";
+        if (!/(^og:image(?::secure_url|:url)?$|^twitter:image(?::src)?$|^image$)/i.test(property.trim())) continue;
+        const content = (tag.match(/\bcontent\s*=\s*["']([^"']+)["']/i) || [])[1] || "";
+        addCandidate(content, base);
+      }
+
+      // WordPress and lazy-loaded image attributes; accept either attribute order.
+      const imgTags = html.match(/<img\b[^>]*>/gi) || [];
+      for (const tag of imgTags) {
+        for (const attr of ["data-src", "data-lazy-src", "data-original", "data-large-file", "src"]) {
+          const match = tag.match(new RegExp("\\b" + attr + "\\s*=\\s*[\\\"']([^\\\"']+)[\\\"']", "i"));
+          if (match?.[1]) addCandidate(match[1], base);
+        }
+        const srcset = tag.match(/\b(?:data-srcset|srcset)\s*=\s*["']([^"']+)["']/i)?.[1];
+        if (srcset) {
+          const largest = srcset.split(",").map(item => item.trim().split(/\s+/)[0]).filter(Boolean).pop();
+          addCandidate(largest, base);
+        }
+      }
+
+      const imageSrc = html.match(/<link\b[^>]*\brel=["']image_src["'][^>]*>/i)?.[0];
+      if (imageSrc) addCandidate(imageSrc.match(/\bhref=["']([^"']+)["']/i)?.[1], base);
+
+      // JSON-LD often carries the original featured image.
+      const jsonLd = html.match(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi) || [];
+      for (const block of jsonLd) {
+        const body = block.replace(/^.*?>/s, "").replace(/<\/script>$/i, "");
+        try {
+          const parsed = JSON.parse(body);
+          const visit = value => {
+            if (!value || typeof value !== "object") return;
+            if (Array.isArray(value)) return value.forEach(visit);
+            if (value.image) {
+              const images = Array.isArray(value.image) ? value.image : [value.image];
+              for (const item of images) addCandidate(typeof item === "string" ? item : item?.url || item?.contentUrl, base);
+            }
+            for (const child of Object.values(value)) if (child && typeof child === "object") visit(child);
+          };
+          visit(parsed);
+        } catch (_) {}
+      }
+    }
+  } catch (error) {
+    console.warn("Article page image extraction failed:", error.message);
+  }
+
+  // Verify candidates are real image responses before returning one to Telegram.
+  for (const candidate of candidates.slice(0, 12)) {
+    try {
+      const check = await fetch(candidate, {
+        method: "GET",
+        redirect: "follow",
+        headers: {
+          "User-Agent": "Mozilla/5.0 (compatible; VORTYXBot/1.0)",
+          "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+          "Referer": article?.link || "https://www.google.com/"
+        }
+      });
+      const type = (check.headers.get("content-type") || "").toLowerCase();
+      const length = Number(check.headers.get("content-length") || 0);
+      if (check.ok && type.startsWith("image/") && !type.includes("svg") && (!length || length < 10 * 1024 * 1024)) {
+        return check.url || candidate;
+      }
+      try { await check.body?.cancel(); } catch (_) {}
+    } catch (_) {}
+  }
+  return "";
+}
+
+async function sendTelegramPhoto(env, chatId, photo, caption, sourceUrl = "") {
+  const token = getTelegramToken(env);
+  if (!token) throw new Error("Telegram bot token missing.");
+
+  // Telegram often rejects remote image URLs (hotlink protection / redirects).
+  // Download and upload the verified image as multipart binary instead.
+  const imageResponse = await fetch(photo, {
+    redirect: "follow",
+    headers: {
+      "User-Agent": "Mozilla/5.0 (compatible; VORTYXBot/1.0)",
+      "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+      ...(sourceUrl ? { "Referer": sourceUrl } : {})
+    }
+  });
+  if (!imageResponse.ok) throw new Error(`Imaginea sursă a răspuns HTTP ${imageResponse.status}.`);
+  const contentType = (imageResponse.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  if (!contentType.startsWith("image/") || contentType.includes("svg")) throw new Error(`Tip de imagine neacceptat: ${contentType || "necunoscut"}.`);
+  const imageBuffer = await imageResponse.arrayBuffer();
+  if (!imageBuffer.byteLength || imageBuffer.byteLength > 10 * 1024 * 1024) throw new Error("Imaginea este goală sau depășește limita de 10 MB.");
+  const extension = contentType.includes("png") ? "png" : contentType.includes("webp") ? "webp" : contentType.includes("gif") ? "gif" : "jpg";
+  const form = new FormData();
+  form.append("chat_id", String(chatId));
+  if (env.__VORTYX_THREAD_ID !== null && env.__VORTYX_THREAD_ID !== undefined && String(env.__VORTYX_THREAD_CHAT_ID) === String(chatId)) {
+    form.append("message_thread_id", String(env.__VORTYX_THREAD_ID));
+  }
+  form.append("photo", new Blob([imageBuffer], { type: contentType }), `vortyx-news.${extension}`);
+  form.append("caption", String(caption || "").slice(0, 1000));
+  form.append("parse_mode", "HTML");
+
+  const response = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, { method: "POST", body: form });
+  let result;
+  try { result = await response.json(); } catch (_) { throw new Error(`Telegram a returnat HTTP ${response.status} fără răspuns JSON.`); }
+  if (!response.ok || !result?.ok) throw new Error(result?.description || `Telegram sendPhoto HTTP ${response.status}`);
+  return result;
+}
+
+async function sendTelegramPoll(env, chatId, question, options) {
+  return telegramApi(env, "sendPoll", {
+    chat_id: chatId,
+    question: String(question).slice(0, 300),
+    options: options.slice(0, 10).map(value => String(value).slice(0, 100)),
+    ...(env.__VORTYX_THREAD_ID !== null && env.__VORTYX_THREAD_ID !== undefined && String(env.__VORTYX_THREAD_CHAT_ID) === String(chatId)
+      ? { message_thread_id: Number(env.__VORTYX_THREAD_ID) }
+      : {}),
+    is_anonymous: true,
+    allows_multiple_answers: false
+  });
+}
+
+function escapeTelegramHtml(value) {
+  return String(value || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function validateVortyxProEditorial(value) {
+  const text = String(value || "").trim();
+  const required = [
+    "NOUTATEA ZILEI",
+    "DE CE ESTE IMPORTANTĂ",
+    "CE TREBUIE SĂ ȘTIE CREATORII",
+    "CUM APLICI PRACTIC",
+    "RECOMANDAREA VORTYX",
+    "CONCLUZIA",
+    "SURSA"
+  ];
+  const normalized = text.normalize("NFC").toLocaleUpperCase("ro-RO");
+  const missing = required.filter(section => !normalized.includes(section));
+  if (missing.length) {
+    throw new Error(`Știrea scurtă este incompletă. Lipsesc secțiunile: ${missing.join(", ")}`);
+  }
+
+  const words = text.split(/\s+/).filter(Boolean).length;
+  if (words < 55) throw new Error(`Știrea este prea scurtă (${words} cuvinte; minim 55).`);
+  if (words > 150) throw new Error(`Știrea depășește limita de 150 de cuvinte (${words}).`);
+  if (/\b(the latest|according to|this update|creators should|learn more)\b/i.test(text)) {
+    throw new Error("Știrea conține formulări în engleză.");
+  }
+  return text;
+}
+
+async function sendVortyxLongText(env, chatId, message) {
+  const text = String(message || "").trim();
+  const limit = 3800;
+  const chunks = [];
+  let current = "";
+  for (const paragraph of text.split(/\n\s*\n/)) {
+    const part = paragraph.trim();
+    if (!part) continue;
+    if (part.length > limit) {
+      if (current) { chunks.push(current); current = ""; }
+      for (let offset = 0; offset < part.length; offset += limit) chunks.push(part.slice(offset, offset + limit));
+      continue;
+    }
+    if (current && (current.length + part.length + 2) > limit) {
+      chunks.push(current);
+      current = part;
+    } else {
+      current += (current ? "\n\n" : "") + part;
+    }
+  }
+  if (current) chunks.push(current);
+  for (const chunk of chunks) await sendTelegram(env, chatId, chunk);
+  return chunks.length;
+}
+
+async function createEditorialPost(env, article) {
+  if (!article || !article.title || !article.link) {
+    throw new Error("Articolul nu are titlu sau link verificabil.");
+  }
+
+  const prompt = `Redactează o știre VORTYX NEWS SCURTĂ, EXCLUSIV în limba română, pe baza informațiilor furnizate.
+
+REGULI OBLIGATORII:
+- Maximum 130 de cuvinte în total; nu depăși 150.
+- Scrie clar, natural și ușor de citit pe Telegram.
+- Nu inventa cifre, funcții, reguli, declarații, date sau confirmări TikTok.
+- Separă faptele confirmate de interpretări.
+- Recomandările trebuie să fie practice și să nu inventeze meniuri sau butoane.
+- Menționează URL-ul exact al sursei la final.
+- Returnează numai știrea, fără comentarii despre redactare.
+
+FORMAT OBLIGATORIU, TOATE CELE 7 SECȚIUNI:
+
+📰 NOUTATEA ZILEI
+[Ce s-a întâmplat, pe scurt.]
+
+💡 DE CE ESTE IMPORTANTĂ?
+[Impactul pentru creatorii TikTok LIVE.]
+
+🎯 CE TREBUIE SĂ ȘTIE CREATORII?
+[Informația confirmată și relevantă.]
+
+🛠 CUM APLICI PRACTIC?
+[Pași concreți, scurți.]
+
+👑 RECOMANDAREA VORTYX
+[Un sfat profesionist.]
+
+✅ CONCLUZIA
+[O concluzie scurtă.]
+
+🔗 SURSA: ${article.link}
+
+Material sursă:
+Titlu: ${article.title}
+Descriere/context RSS: ${article.description || "Nu există descriere suplimentară."}
+Data sursei: ${article.pubDate || "Nedisponibilă"}
+URL: ${article.link}`;
+
+  try {
+    const result = await askAI(
+      env,
+      prompt,
+      "Ești redactorul-șef VORTYX NEWS. Scrii în română, concis, corect și exclusiv pe baza sursei. Respecți formatul scurt și limita de cuvinte."
+    );
+    return validateVortyxProEditorial(result);
+  } catch (error) {
+    console.error("VORTYX short editorial unavailable or invalid:", error.message);
+    const editorialError = new Error(
+      error?.code === "VORTYX_AI_QUOTA_EXHAUSTED" || isWorkersAIQuotaError(error)
+        ? "Publicarea a fost amânată: furnizorii AI nu sunt disponibili sau cota Cloudflare este epuizată."
+        : `Publicarea a fost amânată: știrea nu respectă formatul scurt VORTYX NEWS. ${error.message}`
+    );
+    editorialError.code = "VORTYX_EDITORIAL_UNAVAILABLE";
+    throw editorialError;
+  }
+}
+
+function localClock(timeZone = "Europe/Bucharest", date = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  return {
+    dateKey: `${values.year}-${values.month}-${values.day}`,
+    hour: Number(values.hour), minute: Number(values.minute),
+    minuteOfDay: Number(values.hour) * 60 + Number(values.minute)
+  };
+}
+
+async function kvGetJson(kv, key) {
+  const value = await kv.get(key, "json");
+  return value && typeof value === "object" ? value : null;
+}
+
+async function publishScheduledNews(env, dateKey, slot) {
+  const channelId = String(env.VORTYX_CHANNEL_ID || "").trim();
+  if (!channelId) throw new Error("VORTYX_CHANNEL_ID is missing.");
+
+  const news = await getTikTokLiveNews(env);
+  const stateKey = `news:${dateKey}`;
+  const previous = await kvGetJson(env.VORTYX_BOT_STATE, stateKey) || { used: [] };
+  const used = new Set(previous.used || []);
+  const article = news.find(item => !used.has(item.link));
+  if (!article) throw new Error("Toate articolele disponibile au fost deja publicate. Nu voi repeta știri.");
+
+  const editorial = await createEditorialPost(env, article);
+  const image = await discoverArticleImage(article);
+  const sourceHost = (() => {
+    try { return new URL(article.link).hostname.replace(/^www\./, ""); }
+    catch { return "Sursa originală"; }
+  })();
+  const publishedDate = article.pubDate
+    ? new Date(article.pubDate).toLocaleDateString("ro-RO", { timeZone: "Europe/Bucharest" })
+    : "Data indisponibilă";
+  const postHeader = `📰 VORTYX NEWS | ${publishedDate} · ${sourceHost}`;
+  if (!image) throw new Error("Știrea a fost omisă: nu există fotografie relevantă și verificabilă.");
+  // Publicăm textul numai după ce Telegram confirmă încărcarea fotografiei.
+  await sendTelegramPhoto(
+    env,
+    channelId,
+    image,
+    `📰 <b>VORTYX NEWS</b>\n📅 ${escapeTelegramHtml(publishedDate)} · ${escapeTelegramHtml(sourceHost)}`,
+    article.link
+  );
+  await sendVortyxLongText(env, channelId, `${postHeader}\n\n${editorial}\n\n🔗 Sursa originală: ${article.link}`);
+
+  used.add(article.link);
+  await env.VORTYX_BOT_STATE.put(
+    stateKey,
+    JSON.stringify({ used: [...used].slice(-100), lastSlot: slot }),
+    { expirationTtl: 60 * 60 * 24 * 3 }
+  );
+
+  return {
+    title: article.title,
+    imageFound: Boolean(image),
+    imageSent: true,
+    source: article.link
+  };
+}
+
+async function publishDailyGroupActivity(env, dateKey, hour) {
+  const groupId = String(env.VORTYX_GROUP_ID || "").trim();
+  if (!groupId) return { skipped: true, reason: "VORTYX_GROUP_ID missing" };
+  const key = `group:${dateKey}:${hour}`;
+  if (await env.VORTYX_BOT_STATE.get(key)) return { skipped: true, reason: "already published" };
+  if (hour === 10) {
+    await sendTelegramPoll(env, groupId, "🎯 Sondajul zilei VORTYX: ce vrei să îmbunătățești la următorul LIVE?", ["Interacțiunea cu publicul", "Durata LIVE", "Cadourile și obiectivele", "Constanța programului"]);
+  } else if (hour === 15) {
+    await sendTelegram(env, groupId, "⚡ PROVOCAREA ZILEI VORTYX\n\nIntră într-un LIVE de antrenament și testează o introducere clară, un obiectiv pentru sesiune și o întrebare care implică publicul.\n\nDupă LIVE, notează ce a funcționat și ce vei îmbunătăți.");
+  } else if (hour === 19) {
+    await sendTelegram(env, groupId, "🧠 QUIZ VORTYX\n\nCare este cea mai bună reacție când interacțiunea scade în timpul unui LIVE?\n\nA) Închei imediat LIVE-ul.\nB) Reiei conversația cu publicul, pui o întrebare și adaptezi subiectul.\nC) Repeți aceeași solicitare fără context.\n\nRăspuns recomandat: B. Interacțiunea autentică și adaptarea conținutului ajută la menținerea conversației.");
+  } else return { skipped: true, reason: "no activity scheduled for this hour" };
+  await env.VORTYX_BOT_STATE.put(key, "1", { expirationTtl: 60 * 60 * 24 * 3 });
+  return { sent: true, hour };
+}
+
+async function runVortyxScheduled(env, scheduledTime = Date.now()) {
+  if (String(env.VORTYX_AUTOPUBLISH || "").toLowerCase() !== "true") {
+    return { ok: true, disabled: true, message: "Set VORTYX_AUTOPUBLISH=true after testing." };
+  }
+  if (!env.VORTYX_BOT_STATE) throw new Error("Bind KV namespace VORTYX_BOT_STATE before enabling automation.");
+  const timezone = String(env.VORTYX_TIMEZONE || "Europe/Bucharest");
+  const clock = localClock(timezone, new Date(scheduledTime));
+  // 10 știri pe zi, la intervale de aproximativ 144 de minute.
+  // Cron-ul poate rămâne */1 * * * *; KV permite o singură publicare per slot.
+  const interval = 144;
+  const dailyPosts = 10;
+  const slot = Math.floor(clock.minuteOfDay / interval);
+  const slotKey = `channel:${clock.dateKey}:${slot}`;
+  const results = { ok: true, date: clock.dateKey, timezone, dailyPosts, slot, channel: null, group: [] };
+  if (!(await env.VORTYX_BOT_STATE.get(slotKey))) {
+    try {
+      results.channel = await publishScheduledNews(env, clock.dateKey, slot);
+      await env.VORTYX_BOT_STATE.put(slotKey, "1", { expirationTtl: 60 * 60 * 48 });
+    } catch (error) {
+      console.error("VORTYX scheduled news failed:", error.message);
+      results.channel = { error: error.message };
+    }
+  } else results.channel = { skipped: true, reason: "slot already published" };
+  if ([10, 15, 19].includes(clock.hour) && clock.minute < 30) {
+    try { results.group.push(await publishDailyGroupActivity(env, clock.dateKey, clock.hour)); }
+    catch (error) { console.error("VORTYX group activity failed:", error.message); results.group.push({ error: error.message }); }
+  }
+  return results;
+}
+
+async function handleVortyxBotTest(request, env) {
+  const expected = String(env.TELEGRAM_WEBHOOK_SECRET || "").trim();
+  const supplied = String(request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
+  if (!expected || supplied !== expected) return json({ ok: false, error: "Unauthorized" }, 401);
+  if (request.method !== "POST") return json({ ok: false, error: "Use POST" }, 405);
+  const body = await readJson(request);
+  const action = String(body.action || "preview");
+  try {
+    if (action === "preview") {
+      const news = await getTikTokLiveNews(env);
+      const article = news[0];
+      const editorial = await createEditorialPost(env, article);
+      const image = await discoverArticleImage(article);
+      return json({ ok: true, mode: "preview_only", publish: false, title: article.title, imageFound: Boolean(image), imageUrl: image || null, source: article.link, draft: editorial, fetchedArticles: news.length });
+    }
+    if (action === "send_test") {
+      const testChatId = String(env.VORTYX_TEST_CHAT_ID || "").trim();
+      if (!testChatId) return json({ ok: false, error: "Set VORTYX_TEST_CHAT_ID to a private test chat or a test group." }, 503);
+      const news = await getTikTokLiveNews(env);
+      const article = news[0];
+      const editorial = await createEditorialPost(env, article);
+      const image = await discoverArticleImage(article);
+      if (image) {
+        try { await sendTelegramPhoto(env, testChatId, image, `🔥 <b>VORTYX TEST</b>\n\n${escapeTelegramHtml(editorial).slice(0, 850)}`); }
+        catch { await sendTelegram(env, testChatId, `VORTYX TEST\n\n${editorial}`); }
+      } else await sendTelegram(env, testChatId, `VORTYX TEST\n\n${editorial}`);
+      return json({ ok: true, mode: "test_chat_only", sent: true, title: article.title, imageFound: Boolean(image), source: article.link });
+    }
+    if (action === "group_test") {
+      const testChatId = String(env.VORTYX_TEST_CHAT_ID || "").trim();
+      if (!testChatId) return json({ ok: false, error: "Set VORTYX_TEST_CHAT_ID." }, 503);
+      await sendTelegramPoll(env, testChatId, "VORTYX BOT TEST — sondaj demonstrativ", ["Opțiunea A", "Opțiunea B", "Opțiunea C"]);
+      return json({ ok: true, mode: "test_chat_only", pollSent: true });
+    }
+    return json({ ok: false, error: "Actions: preview, send_test, group_test" }, 400);
+  } catch (error) {
+    console.error("VORTYX bot test failed:", error.message);
+    return json({ ok: false, error: error.message || "Test failed" }, 502);
+  }
+}
+
+export default {
+
+  async scheduled(controller, env, ctx) {
+    const task = runVortyxScheduled(env, controller?.scheduledTime || Date.now())
+      .then(result => console.log("VORTYX scheduled run:", JSON.stringify(result)))
+      .catch(error => console.error("VORTYX scheduled handler failed:", error.message));
+    if (ctx?.waitUntil) ctx.waitUntil(task);
+    else await task;
+  },
+
+  async fetch(request, env) {
+
+    const path = getPath(request.url);
+
+    const method = request.method.toUpperCase();
+
+
+
+    if (method === "OPTIONS") {
+
+      return new Response(null, {
+
+        status: 204,
+
+        headers: CORS_HEADERS
+
+      });
+
+    }
+
+
+
+    /* VORTYX BOT TEST - protected; never publishes to production destinations */
+    if (path === "/vortyx-bot-test") {
+      return handleVortyxBotTest(request, env);
+    }
+
+    /* HEALTH */
+
+
+
+    if (path === "/" || path === "/health") {
+
+      return json({
+
+        status: "online",
+
+        agent: "VORTYX AI",
+
+        company: "VORTYX AGENCY",
+
+        officialBotConfigured: Boolean(
+
+          getTelegramToken(env) &&
+
+          env.TELEGRAM_WEBHOOK_SECRET
+
+        ),
+
+        ai: Boolean((env.GEMINI_API_KEY || env.OPENAI_API_KEY) || (env.AI && typeof env.AI.run === "function")),
+
+        aiProviderPriority: ["Gemini", "OpenAI", "Cloudflare Workers AI"],
+        aiProvidersConfigured: { gemini: Boolean(env.GEMINI_API_KEY), openai: Boolean(env.OPENAI_API_KEY), cloudflare: Boolean(env.AI && typeof env.AI.run === "function") },
+
+        aiModel: String(env.VORTYX_AI_MODEL_PRIMARY || VORTYX_AI_MODELS[0]),
+        aiFallbackModel: String(env.VORTYX_AI_MODEL_FALLBACK || VORTYX_AI_MODELS[1]),
+
+        telegramDeduplication: true,
+        automationModule: true,
+        autopublishEnabled: String(env.VORTYX_AUTOPUBLISH || "").toLowerCase() === "true",
+        dailyPosts: 10,
+        channelConfigured: Boolean(env.VORTYX_CHANNEL_ID),
+        groupConfigured: Boolean(env.VORTYX_GROUP_ID),
+        stateStorageConfigured: Boolean(env.VORTYX_BOT_STATE),
+
+        webhook: OFFICIAL_WEBHOOK_URL,
+
+        timestamp: new Date().toISOString()
+
+      });
+
+    }
+
+
+
+    /* DIAGNOSTIC PAGE */
+
+
+
+    if (path === "/telegram-diagnostic" && method === "GET") {
+
+      return diagnosticPage();
+
+    }
+
+
+
+    /* BOT DIAGNOSTIC */
+
+
+
+    if (
+
+      path === "/telegram-diagnostic" ||
+
+      path === "/telegram-official-diagnostic"
+
+    ) {
+
+      if (method !== "POST") {
+
+        return json({ error: "Method not allowed." }, 405);
+
+      }
+
+
+
+      if (
+
+        !env.TELEGRAM_WEBHOOK_SECRET ||
+
+        request.headers.get("Authorization") !==
+
+        `Bearer ${String(env.TELEGRAM_WEBHOOK_SECRET).trim()}`
+
+      ) {
+
+        return json({
+
+          ok: false,
+
+          error: "Unauthorized."
+
+        }, 401);
+
+      }
+
+
+
+      try {
+
+        const result = await getBotDiagnostic(env);
+
+
+
+        result.secret_format_valid = Boolean(
+
+          env.TELEGRAM_WEBHOOK_SECRET &&
+
+          /^[A-Za-z0-9_-]{1,256}$/.test(
+
+            String(env.TELEGRAM_WEBHOOK_SECRET).trim()
+
+          )
+
+        );
+
+
+
+        result.expected_webhook_url = OFFICIAL_WEBHOOK_URL;
+
+
+
+        return json(result);
+
+      } catch (error) {
+
+        return json({
+
+          ok: false,
+
+          error: error.message
+
+        }, 502);
+
+      }
+
+    }
+
+
+
+    /* CONFIGURE WEBHOOK */
+
+
+
+    if (
+
+      path === "/telegram-setup" ||
+
+      path === "/telegram-official-setup"
+
+    ) {
+
+      if (method !== "POST") {
+
+        return json({ error: "Method not allowed." }, 405);
+
+      }
+
+
+
+      if (
+
+        !env.TELEGRAM_WEBHOOK_SECRET ||
+
+        request.headers.get("Authorization") !==
+
+        `Bearer ${String(env.TELEGRAM_WEBHOOK_SECRET).trim()}`
+
+      ) {
+
+        return json({
+
+          error: "Unauthorized."
+
+        }, 401);
+
+      }
+
+
+
+      const result = await configureOfficialWebhook(env);
+
+
+
+      return json(result, result.ok ? 200 : 502);
+
+    }
+
+
+
+    /* TELEGRAM WEBHOOK */
+
+
+
+    if (
+
+      path === "/telegram-official" ||
+
+      path === "/telegram"
+
+    ) {
+
+      if (method !== "POST") {
+
+        return json({ error: "Method not allowed." }, 405);
+
+      }
+
+
+
+      try {
+
+        return await handleTelegram(request, env);
+
+      } catch (error) {
+
+        console.error("Official Telegram webhook error:", error.message);
+
+
+
+        /**
+
+  Returnăm 200 pentru a evita retry-urile automate
+
+  ale aceluiași update în cazul unei erori de procesare.
+
+  */
+
+
+
+        return json({
+
+          ok: true,
+
+          processed: false,
+
+          error: "Telegram processing failed."
+
+        });
+
+      }
+
+    }
+
+
+
+    /* SUPABASE TEST */
+
+
+
+    if (path === "/supabase-test") {
+
+      try {
+
+        await supabaseRequest(
+
+          env,
+
+          "telegram_access?select=telegram_id&limit=1"
+
+        );
+
+
+
+        return json({
+
+          ok: true,
+
+          supabase: "connected"
+
+        });
+
+      } catch (error) {
+
+        console.error("Supabase test:", error.message);
+
+
+
+        return json({
+
+          ok: false,
+
+          supabase: "connection failed"
+
+        }, 502);
+
+      }
+
+    }
+
+
+
+    /* WEBSITE AI */
+
+
+
+    /* LIVE CREATOR GALLERY: bind a Cloudflare KV namespace as FEATURED_CREATORS. */
+    if (path === "/api/featured-creators") {
+      if (method === "GET") {
+        if (!env.FEATURED_CREATORS) return json({ ok: false, error: "Creator storage is not configured." }, 503);
+        const saved = await env.FEATURED_CREATORS.get("featured-creators", "json");
+        return json({ ok: true, creators: Array.isArray(saved) ? saved : [] });
+      }
+      if (method === "POST") {
+        const token = String(env.FEATURED_CREATORS_ADMIN_TOKEN || "");
+        const supplied = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+        if (!token || supplied.length !== token.length || supplied !== token) return json({ ok: false, error: "Accesul de administrare nu este autorizat." }, 401);
+        if (!env.FEATURED_CREATORS) return json({ ok: false, error: "Creator storage is not configured." }, 503);
+        const body = await readJson(request), creators = body.creators;
+        if (!Array.isArray(creators) || creators.length > 100 || creators.some(c => !c || typeof c.name !== "string" || typeof c.username !== "string" || typeof c.image !== "string")) return json({ ok: false, error: "Lista de creatori nu are format valid." }, 400);
+        const encoded = JSON.stringify(creators);
+        if (encoded.length > 20_000_000) return json({ ok: false, error: "Fotografiile sunt prea mari. Redu dimensiunea lor și încearcă din nou." }, 413);
+        await env.FEATURED_CREATORS.put("featured-creators", encoded);
+        return json({ ok: true, count: creators.length });
+      }
+      return json({ ok: false, error: "Method not allowed." }, 405);
+    }
+
+    /* CLOUDFLARE WORKERS AI IMAGE STUDIO: @cf/black-forest-labs/flux-2-klein-4b */
+    if (path === "/api/image-create") {
+      if (request.method === "GET") return json({ok:true,version:"vortyx-photo-2",available:Boolean(env.AI)});
+      if (request.method !== "POST") return json({ok:false,error:"Method not allowed."},405);
+      const body = await readJson(request);
+      const prompt = String(body?.prompt || "").trim();
+      if (!prompt || prompt.length > 1500) return json({ok:false,error:"Descrie imaginea (maximum 1500 caractere)."},400);
+      if (body?.image) return json({ok:false,error:"FLUX Schnell generează poze din text. Editarea unei poze nu este disponibilă aici."},400);
+      if (!env.AI) return json({ok:false,error:"Serviciul foto nu este disponibil momentan."},503);
+      try {
+        const result = await env.AI.run("@cf/black-forest-labs/flux-1-schnell", {prompt,steps:4});
+        if (typeof result?.image !== "string" || !result.image) throw new Error("Empty image");
+        return json({ok:true,version:"vortyx-photo-2",image:"data:image/jpeg;base64,"+result.image});
+      } catch (error) {
+        if (isWorkersAIQuotaError(error)) return json({ok:false,error:"Cota foto Cloudflare a fost atinsă. Încearcă după resetarea cotei."},429);
+        return json({ok:false,version:"vortyx-photo-2",error:"Cloudflare nu a returnat imaginea. Serviciul foto este momentan indisponibil."},503);
+      }
+    }
+
+    if (path === "/api/chat") {
+
+      if (method !== "POST") {
+
+        return json({ error: "Method not allowed." }, 405);
+
+      }
+
+
+
+      const body = await readJson(request);
+
+      const message = String(body.message || "").trim();
+
+
+
+      if (!message) {
+
+        return json({ error: "Message is required." }, 400);
+
+      }
+
+
+
+      try {
+
+        const answer = await askAI(env, message);
+
+
+
+        return json({
+
+          ok: true,
+
+          agent: "VORTYX AI",
+
+          answer
+
+        });
+
+      } catch (error) {
+
+        console.error("Website AI error:", error.message);
+
+
+
+        if (error?.quotaExhausted || error?.code === "VORTYX_AI_QUOTA_EXHAUSTED") {
+          return json({
+            ok: true,
+            agent: "VORTYX AI",
+            degraded: true,
+            code: "VORTYX_AI_QUOTA_EXHAUSTED",
+            answer: getVortyxSupportFallback(message)
+          });
+        }
+        return json({
+          ok: false,
+          code: error?.code || "VORTYX_AI_UNAVAILABLE",
+          error: "VORTYX AI este temporar indisponibil. Verifică binding-ul Workers AI și încearcă din nou."
+        }, 503);
+
+      }
+
+    }
+
+
+
+    /* AGNES VIDEO PROXY */
+    if (path === "/api/video-create" || path === "/api/video-status") {
+      if (method !== "POST") {
+        return json({ ok: false, error: "Method not allowed." }, 405);
+      }
+
+      const apiKey = String(env.AGNES_API_KEY || "").trim();
+      if (!apiKey) {
+        return json({
+          ok: false,
+          error: "Agnes API key is missing. Add AGNES_API_KEY as a Worker secret."
+        }, 503);
+      }
+
+      const apiBase = String(env.AGNES_API_URL || "https://apihub.agnes-ai.com").replace(/\/+$/, "");
+      let baseUrl;
+      try {
+        baseUrl = new URL(apiBase);
+      } catch {
+        return json({ ok: false, error: "AGNES_API_URL must be a valid HTTPS Agnes API base URL, such as https://apihub.agnes-ai.com." }, 500);
+      }
+      if (baseUrl.protocol !== "https:" || baseUrl.origin === new URL(request.url).origin) {
+        return json({ ok: false, error: "AGNES_API_URL must point to the Agnes API over HTTPS, not back to this Worker." }, 500);
+      }
+      const body = await readJson(request);
+      let target;
+      let requestMethod;
+      let requestBody;
+
+      if (path === "/api/video-create") {
+        const prompt = String(body.prompt || "").trim();
+        if (!prompt || prompt.length > 3000) {
+          return json({ ok: false, error: "Enter a video description (maximum 3000 characters)." }, 400);
+        }
+
+        target = new URL(env.AGNES_CREATE_PATH || "/v1/videos", apiBase);
+        requestMethod = "POST";
+        requestBody = JSON.stringify({
+          model: body.model || "agnes-video-2.5-flash",
+          prompt,
+          mode: body.mode || "text",
+          seconds: String(body.seconds || "5"),
+          size: body.size || "720P",
+          aspect_ratio: body.aspect_ratio || "9:16",
+          n: Number(body.n || 1)
+        });
+      } else {
+        const videoId = String(body.video_id || body.task_id || body.job_id || "").trim();
+        if (!videoId) {
+          return json({ ok: false, error: "Video ID is required to check generation status." }, 400);
+        }
+
+        const modelName = String(body.model_name || body.model || "agnes-video-2.5-flash");
+        target = new URL(env.AGNES_STATUS_PATH || "/agnesapi", apiBase);
+        target.searchParams.set("video_id", videoId);
+        target.searchParams.set("model_name", modelName);
+        requestMethod = "GET";
+      }
+
+      try {
+        const response = await fetch(target.toString(), {
+          method: requestMethod,
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            Accept: "application/json",
+            ...(requestBody ? { "Content-Type": "application/json" } : {})
+          },
+          ...(requestBody ? { body: requestBody } : {})
+        });
+        const responseText = await response.text();
+        return new Response(responseText || "{}", {
+          status: response.status,
+          headers: CORS_HEADERS
+        });
+        let providerData;
+        try {
+          providerData = responseText ? JSON.parse(responseText) : {};
+        } catch {
+          return json({
+            ok: false,
+            error: "Agnes returned a non-JSON response. Check the Agnes API base URL and Worker deployment.",
+            upstreamStatus: response.status,
+            upstreamBody: responseText.slice(0, 1000)
+          }, response.ok ? 502 : response.status);
+        }
+
+        if (!response.ok) {
+          return json({
+            ok: false,
+            error: providerData.error?.message || providerData.error || providerData.message || `Agnes request failed (HTTP ${response.status}).`,
+            upstreamStatus: response.status,
+            upstreamResponse: providerData
+          }, response.status);
+        }
+
+        if (path === "/api/video-create") {
+          let result = providerData;
+          for (let depth = 0; depth < 5; depth++) {
+            const nested = result?.data || result?.result || result?.output || result?.video || result?.job || result?.task;
+            if (!nested || typeof nested !== "object") break;
+            result = nested;
+          }
+          const videoId = result.video_id || result.videoId || result.task_id || result.taskId || result.job_id || result.jobId || result.id;
+          const videoUrl = result.url || result.video_url || result.download_url || result.videoUrl;
+          if (!videoId && !videoUrl) {
+            return json({
+              ok: false,
+              error: "Agnes returned HTTP 2xx but no video ID or video URL. Check that the request reached the Agnes video API.",
+              upstreamStatus: response.status,
+              returnedFields: Object.keys(result || {}),
+              upstreamResponse: providerData
+            }, 502);
+          }
+          if (videoId && !result.video_id) result.video_id = videoId;
+          if (!result.model && !result.model_name) result.model = body.model || "agnes-video-2.5-flash";
+        }
+
+        return json(providerData, response.status);
+      } catch (error) {
+        console.error("Agnes video proxy error:", error.message);
+        return json({ ok: false, error: "Could not reach Agnes AI." }, 502);
+      }
+    }
+    /* RETRIMITE NOTIFICAREA PENTRU UN MECI DEJA CONFIRMAT */
+    if (path === "/api/matches/notify") {
+      if (method !== "POST") return json({ error: "Method not allowed." }, 405);
+      try {
+        return await notifyExistingMatchFromAgency(request, env);
+      } catch (error) {
+        console.error("Agency match notification retry error:", error.message);
+        return json({ ok: false, error: error.message || "Eroare la retrimiterea notificării." }, 500);
+      }
+    }
+
+    /* AGENCY MATCH CONFIRMATION */
+    if (path === "/api/matches/confirm") {
+      if (method !== "POST") {
+        return json({ error: "Method not allowed." }, 405);
+      }
+
+      try {
+        return await confirmMatchFromAgency(request, env);
+      } catch (error) {
+        console.error("Agency match confirmation error:", error.message);
+        return json({
+          ok: false,
+          error: error.message || "Eroare la confirmarea meciului."
+        }, 500);
+      }
+    }
+
+    return json({
+
+      error: "Not found",
+
+      agent: "VORTYX AI"
+
+    }, 404);
+
+  }
+
+};
+async function vxAgnesPhotoCreate(request,env){
+ if(request.method!=="POST")return json({ok:false,error:"Method not allowed."},405);
+ const body=await readJson(request),prompt=String(body.prompt||"").trim();
+ if(!prompt||prompt.length>1500)return json({ok:false,error:"Descrie imaginea (maximum 1500 caractere)."},400);
+ if(!env.AGNES_API_KEY)return json({ok:false,error:"Serviciul foto Agnes nu este disponibil în această versiune."},503);
+ const ratios={square:"1:1",portrait:"3:4",story:"9:16",landscape:"16:9"};
+ const extra={response_format:"b64_json"};
+ if(body.image){
+  const image=String(body.image);
+  if(!/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(image)||image.length>5_000_000)
+   return json({ok:false,error:"Alege o fotografie JPG, PNG sau WebP sub 3 MB."},400);
+  extra.image=[image];
+ }
+ try{
+  const response=await fetch("https://apihub.agnes-ai.com/v1/images/generations",{
+   method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+env.AGNES_API_KEY},
+   body:JSON.stringify({model:"agnes-image-2.1-flash",prompt,size:"1K",ratio:ratios[body.size]||"1:1",extra_body:extra,...(!body.image?{return_base64:true}:{})})
+  });
+  if(response.status===429)return json({ok:false,error:"Agnes a atins limita de solicitări. Încearcă mai târziu."},429);
+  if(response.status===402)return json({ok:false,error:"Agnes a refuzat cererea din cauza cotei sau soldului."},402);
+  if(!response.ok)return json({ok:false,error:"Agnes a răspuns cu eroarea HTTP "+response.status+"."},502);
+  const result=await response.json(),item=result.data?.[0];
+  const image=item?.b64_json?"data:image/png;base64,"+item.b64_json:item?.url;
+  if(!image)return json({ok:false,error:"Agnes nu a returnat o imagine."},502);
+  return json({ok:true,image});
+ }catch{return json({ok:false,error:"Serviciul foto Agnes este momentan indisponibil."},503);}
+}
