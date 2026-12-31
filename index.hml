@@ -3828,6 +3828,41 @@ async function handleVortyxBotTest(request, env) {
   }
 }
 
+// Public presentation of campaigns and events already published by the sync worker.
+async function getPublicVortyxCampaigns(env) {
+  const modules=await supabaseRequest(env,
+    "vortyx_agency_modules?module_key=in.(competitions,calendarEvents)&select=module_key,payload");
+  const publications=await supabaseRequest(env,
+    "vortyx_campaign_publications?status=in.(published,cancelled)&select=event_id,source_module,status");
+  const published=new Map((Array.isArray(publications)?publications:[]).map(row=>[String(row.event_id),row]));
+  const output=[];
+  for(const module of Array.isArray(modules)?modules:[]){
+    if(!["competitions","calendarEvents"].includes(module.module_key)||!Array.isArray(module.payload))continue;
+    for(const item of module.payload){
+      if(!item||item.id==null)continue;
+      const publication=published.get(module.module_key+":"+String(item.id));
+      if(!publication||!["published","cancelled"].includes(publication.status))continue;
+      const title=String(item.name||item.title||"").trim().slice(0,180);
+      if(!title)continue;
+      const cover=String(item.coverImage||"");
+      output.push({
+        id:module.module_key+":"+String(item.id),
+        type:module.module_key==="competitions"?"gaming":"event",
+        title,
+        start:String(item.start||item.startsAt||"").slice(0,40),
+        end:String(item.end||item.endsAt||"").slice(0,40),
+        description:String(item.rules||item.description||item.notes||"").slice(0,1800),
+        result:String(item.result||"").slice(0,500),
+        status:publication.status==="cancelled"?"cancelled":String(item.status||"Activ").slice(0,40),
+        goalTarget:Number.isFinite(Number(item.goalTarget))?Number(item.goalTarget):0,
+        goalMetric:["diamonds","liveDays","activeCreators"].includes(item.goalMetric)?item.goalMetric:"",
+        coverImage:cover.length<=550000&&/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(cover)?cover:""
+      });
+    }
+  }
+  return output.slice(0,30);
+}
+
 export default {
 
   async scheduled(controller, env, ctx) {
@@ -3843,6 +3878,12 @@ export default {
     const path = getPath(request.url);
 
     const method = request.method.toUpperCase();
+
+    if(path==="/api/public-campaigns"){
+      if(method!=="GET")return json({ok:false,error:"Method not allowed."},405);
+      try{return json({ok:true,campaigns:await getPublicVortyxCampaigns(env)});}
+      catch(error){console.error("Public campaign feed unavailable:",error.message);return json({ok:false,error:"Campaigns temporarily unavailable."},503);}
+    }
 
 
 
