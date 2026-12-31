@@ -163,7 +163,7 @@ async function supabaseRequest(env, table, options = {}) {
 
 
 
-  if (!["creators", "matches", "telegram_access", "profiles", "vortyx_agency_modules", "vortyx_campaign_publications", "creator_ai_access"].includes(tableName)) {
+  if (!["creators", "matches", "telegram_access", "profiles", "vortyx_agency_modules", "vortyx_campaign_publications", "creator_ai_access", "creator_ai_settings", "creator_ai_usage"].includes(tableName)) {
 
     throw new Error("Table not allowed.");
 
@@ -3900,7 +3900,39 @@ async function vxCreatorAiAuthorized(request, env) {
   const record = Array.isArray(rows) ? rows[0] : null;
   if (!record || !record.token_expires_at || Date.parse(record.token_expires_at) <= Date.now()) return false;
   const creator = await vxFindActiveCreator(env, record.tiktok_username);
-  return Boolean(creator);
+  return creator ? record : false;
+}
+async function vxReserveCreatorAiUsage(env, username, engine) {
+  const settingsRows = await supabaseRequest(env, "creator_ai_settings?select=photo_enabled,video_enabled,daily_photo_limit,daily_video_limit&id=eq.1&limit=1");
+  const settings = Array.isArray(settingsRows) ? settingsRows[0] : null;
+  if (!settings) return { ok: false, status: 503, error: "Setările VORTYX Creator AI nu sunt configurate." };
+  const enabled = engine === "photo" ? settings.photo_enabled : settings.video_enabled;
+  if (!enabled) return { ok: false, status: 403, error: "Acest motor AI este dezactivat temporar de administrator." };
+  const limit = Math.max(0, Number(engine === "photo" ? settings.daily_photo_limit : settings.daily_video_limit) || 0);
+  if (limit > 0) {
+    const start = new Date();
+    start.setUTCHours(0, 0, 0, 0);
+    const rows = await supabaseRequest(env, "creator_ai_usage?select=id&engine=eq." + engine + "&created_at=gte." + encodeURIComponent(start.toISOString()));
+    if ((Array.isArray(rows) ? rows.length : 0) >= limit) {
+      return { ok: false, status: 429, error: "Limita zilnică VORTYX pentru acest motor a fost atinsă. Încearcă după resetarea zilnică." };
+    }
+  }
+  const inserted = await supabaseRequest(env, "creator_ai_usage", {
+    method: "POST",
+    body: { engine, tiktok_username: username, status: "started" }
+  });
+  const row = Array.isArray(inserted) ? inserted[0] : null;
+  return { ok: true, id: row?.id || null };
+}
+async function vxFinishCreatorAiUsage(env, id, status) {
+  if (!id) return;
+  try {
+    await supabaseRequest(env, "creator_ai_usage?id=eq." + encodeURIComponent(id), {
+      method: "PATCH", body: { status }
+    });
+  } catch (error) {
+    console.error("Creator AI usage update failed:", error.message);
+  }
 }
 async function vxCreatorAiAccessRoute(request, env, path) {
   if (request.method !== "POST") return json({ ok: false, error: "Method not allowed." }, 405);
@@ -4375,17 +4407,22 @@ export default {
     if (path === "/api/image-create") {
       if (request.method === "GET") return json({ok:true,version:"vortyx-photo-2",available:Boolean(env.AI)});
       if (request.method !== "POST") return json({ok:false,error:"Method not allowed."},405);
-      if (!(await vxCreatorAiAuthorized(request, env))) return json({ok:false,error:"Acces VORTYX Creator AI necesar. Verifică username-ul TikTok și aprobarea agenției."},403);
+      const creatorAiIdentity = await vxCreatorAiAuthorized(request, env);
+      if (!creatorAiIdentity) return json({ok:false,error:"Acces VORTYX Creator AI necesar. Verifică username-ul TikTok și aprobarea agenției."},403);
       const body = await readJson(request);
       const prompt = String(body?.prompt || "").trim();
       if (!prompt || prompt.length > 1500) return json({ok:false,error:"Descrie imaginea (maximum 1500 caractere)."},400);
       if (body?.image) return json({ok:false,error:"FLUX Schnell generează poze din text. Editarea unei poze nu este disponibilă aici."},400);
       if (!env.AI) return json({ok:false,error:"Serviciul foto nu este disponibil momentan."},503);
+      const usage = await vxReserveCreatorAiUsage(env, creatorAiIdentity.tiktok_username, "photo");
+      if (!usage.ok) return json({ok:false,error:usage.error},usage.status);
       try {
         const result = await env.AI.run("@cf/black-forest-labs/flux-1-schnell", {prompt,steps:4});
         if (typeof result?.image !== "string" || !result.image) throw new Error("Empty image");
+        await vxFinishCreatorAiUsage(env, usage.id, "completed");
         return json({ok:true,version:"vortyx-photo-2",image:"data:image/jpeg;base64,"+result.image});
       } catch (error) {
+        await vxFinishCreatorAiUsage(env, usage.id, "failed");
         if (isWorkersAIQuotaError(error)) return json({ok:false,error:"Cota foto Cloudflare a fost atinsă. Încearcă după resetarea cotei."},429);
         return json({ok:false,version:"vortyx-photo-2",error:"Cloudflare nu a returnat imaginea. Serviciul foto este momentan indisponibil."},503);
       }
@@ -4463,7 +4500,8 @@ export default {
       if (method !== "POST") {
         return json({ ok: false, error: "Method not allowed." }, 405);
       }
-      if (!(await vxCreatorAiAuthorized(request, env))) return json({ ok: false, error: "Acces VORTYX Creator AI necesar. Verifică username-ul TikTok și aprobarea agenției." }, 403);
+      const creatorAiIdentity = await vxCreatorAiAuthorized(request, env);
+      if (!creatorAiIdentity) return json({ ok: false, error: "Acces VORTYX Creator AI necesar. Verifică username-ul TikTok și aprobarea agenției." }, 403);
 
       const apiKey = String(env.AGNES_API_KEY || "").trim();
       if (!apiKey) {
@@ -4516,6 +4554,13 @@ export default {
         target.searchParams.set("video_id", videoId);
         target.searchParams.set("model_name", modelName);
         requestMethod = "GET";
+      }
+
+      let usageId = null;
+      if (path === "/api/video-create") {
+        const usage = await vxReserveCreatorAiUsage(env, creatorAiIdentity.tiktok_username, "video");
+        if (!usage.ok) return json({ ok: false, error: usage.error }, usage.status);
+        usageId = usage.id;
       }
 
       try {
@@ -4572,8 +4617,10 @@ export default {
           if (!result.model && !result.model_name) result.model = body.model || "agnes-video-2.5-flash";
         }
 
+        if (usageId) await vxFinishCreatorAiUsage(env, usageId, "completed");
         return json(providerData, response.status);
       } catch (error) {
+        if (usageId) await vxFinishCreatorAiUsage(env, usageId, "failed");
         console.error("Agnes video proxy error:", error.message);
         return json({ ok: false, error: "Could not reach Agnes AI." }, 502);
       }
