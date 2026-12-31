@@ -3588,7 +3588,7 @@ function vortyxCampaignText(item, moduleKey, cancelled = false, removed = false)
   const formatDate = value => {
     if (!value) return "";
     const parsed = new Date(value);
-    return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString("ro-RO", { timeZone: String(env?.VORTYX_TIMEZONE || "Europe/Bucharest") });
+    return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString("ro-RO", { timeZone: "Europe/Bucharest" });
   };
   const start = formatDate(startRaw);
   const end = formatDate(endRaw);
