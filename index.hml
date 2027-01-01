@@ -4617,6 +4617,12 @@ export default {
       if (queuedJob) return json({ok:true,queued:true,queue_id:queuedJob.id,status:queuedJob.queue_state,message:"Această cerere este deja în coada foto. Nu am creat un duplicat."},202);
       const usage = await vxReserveCreatorAiUsage(env, creatorAiIdentity.tiktok_username, "photo");
       if (!usage.ok) return json({ok:false,error:usage.error},usage.status);
+      if (env.VORTYX_BOT_STATE && usage.id) {
+        await supabaseRequest(env, "creator_ai_usage?id=eq." + encodeURIComponent(usage.id), {
+          method: "PATCH",
+          body: { queue_state: "processing", request_prompt: prompt, queue_key: queueKey, attempts: 0, updated_at: new Date().toISOString() }
+        });
+      }
       try {
         const form = new FormData();
         form.append("prompt", prompt);
@@ -4630,8 +4636,25 @@ export default {
           }
         });
         if (typeof result?.image !== "string" || !result.image) throw new Error("Empty image");
-        await vxFinishCreatorAiUsage(env, usage.id, "completed");
-        return json({ok:true,version:"vortyx-photo-3",image:"data:image/jpeg;base64,"+result.image});
+        const image = "data:image/jpeg;base64," + result.image;
+        if (env.VORTYX_BOT_STATE && usage.id) {
+          try {
+            await env.VORTYX_BOT_STATE.put("creator-ai-photo-result:" + usage.id, JSON.stringify({ image }), { expirationTtl: 86400 });
+            await supabaseRequest(env, "creator_ai_usage?id=eq." + encodeURIComponent(usage.id), {
+              method: "PATCH",
+              body: { status: "completed", queue_state: "done", last_error: null, next_attempt_at: null, updated_at: new Date().toISOString() }
+            });
+          } catch (storeError) {
+            console.error("Creator photo result cache failed:", storeError.message);
+            await supabaseRequest(env, "creator_ai_usage?id=eq." + encodeURIComponent(usage.id), {
+              method: "PATCH",
+              body: { status: "completed", queue_state: "cancelled", last_error: "Image returned directly; temporary retrieval cache unavailable.", updated_at: new Date().toISOString() }
+            }).catch(() => null);
+          }
+        } else {
+          await vxFinishCreatorAiUsage(env, usage.id, "completed");
+        }
+        return json({ok:true,version:"vortyx-photo-3",image});
       } catch (error) {
         if (isWorkersAIQuotaError(error) && usage.id && env.VORTYX_BOT_STATE) {
           try {
@@ -4653,7 +4676,14 @@ export default {
             console.error("Creator photo queue insert failed:", queueError.message);
           }
         }
-        await vxFinishCreatorAiUsage(env, usage.id, "failed");
+        if (usage.id && env.VORTYX_BOT_STATE) {
+          await supabaseRequest(env, "creator_ai_usage?id=eq." + encodeURIComponent(usage.id), {
+            method: "PATCH",
+            body: { status: "failed", queue_state: "cancelled", last_error: String(error?.message || error).slice(0, 300), next_attempt_at: null, updated_at: new Date().toISOString() }
+          }).catch(() => null);
+        } else {
+          await vxFinishCreatorAiUsage(env, usage.id, "failed");
+        }
         if (isWorkersAIQuotaError(error)) return json({ok:false,error:"Cota foto Cloudflare este epuizată. Cererea nu a putut fi pusă în coadă; încearcă după revenirea cotei."},429);
         return json({ok:false,version:"vortyx-photo-3",error:"Cloudflare nu a returnat imaginea. Serviciul foto este momentan indisponibil."},503);
       }
