@@ -3957,12 +3957,30 @@ async function vxBrandSpotsRoute(request, env, path) {
       return json({ ok: true, applications: apps.map(x => ({ ...x, campaign: map.get(x.campaign_id) || null })) });
     }
 
+    if (path === "/api/brand-spots/assets/select" && request.method === "POST") {
+      const body = await readJson(request);
+      const campaignId = String(body.campaign_id || "");
+      const assetIds = Array.isArray(body.asset_ids) ? [...new Set(body.asset_ids.map(x => String(x)))].slice(0,30) : [];
+      if (!/^[0-9a-f-]{36}$/i.test(campaignId) || assetIds.some(x => !/^[0-9a-f-]{36}$/i.test(x))) return json({ ok:false,error:"Campanie sau materiale invalide." },400);
+      const applications = await supabaseRequest(env,"brand_spot_applications?select=id,status&campaign_id=eq."+encodeURIComponent(campaignId)+"&creator_id=eq."+encodeURIComponent(creator.id)+"&status=in.(applied,selected,completed)&limit=1");
+      if (!Array.isArray(applications) || !applications.length) return json({ok:false,error:"Înscrie-te la campanie înainte să alegi materialele."},403);
+      if (assetIds.length) {
+        const idsFilter = assetIds.join(",");
+        const validAssets = await supabaseRequest(env,"brand_spot_assets?select=id&is_published=eq.true&or=(campaign_id.is.null,campaign_id.eq."+encodeURIComponent(campaignId)+")&id=in.("+idsFilter+")");
+        if (!Array.isArray(validAssets) || validAssets.length !== assetIds.length) return json({ok:false,error:"Unul sau mai multe materiale nu aparțin acestei campanii."},400);
+      }
+      await supabaseRequest(env,"brand_spot_asset_selections?campaign_id=eq."+encodeURIComponent(campaignId)+"&creator_id=eq."+encodeURIComponent(creator.id),{method:"DELETE"});
+      if (assetIds.length) await supabaseRequest(env,"brand_spot_asset_selections",{method:"POST",body:assetIds.map(asset_id=>({campaign_id:campaignId,asset_id,creator_id:creator.id}))});
+      return json({ok:true,selected:assetIds.length,message:"Selecția materialelor a fost salvată."});
+    }
     if (path === "/api/brand-spots/assets" && request.method === "GET") {
       const campaignId = String(new URL(request.url).searchParams.get("campaign_id") || "");
-      let query = "brand_spot_assets?select=id,campaign_id,title,asset_type,platform,asset_url,editable_url,caption,instructions,sort_order&is_published=eq.true&order=sort_order.asc&limit=100";
-      if (campaignId && /^[0-9a-f-]{36}$/i.test(campaignId)) query += "&or=(campaign_id.is.null,campaign_id.eq." + encodeURIComponent(campaignId) + ")";
+      if (!/^[0-9a-f-]{36}$/i.test(campaignId)) return json({ok:false,error:"ID de campanie invalid."},400);
+      let query = "brand_spot_assets?select=id,campaign_id,title,asset_type,platform,asset_url,editable_url,caption,instructions,sort_order&is_published=eq.true&or=(campaign_id.is.null,campaign_id.eq." + encodeURIComponent(campaignId) + ")&order=sort_order.asc&limit=100";
       const rows = await supabaseRequest(env, query);
-      return json({ ok: true, assets: Array.isArray(rows) ? rows : [] });
+      const selectedRows = await supabaseRequest(env,"brand_spot_asset_selections?select=asset_id&campaign_id=eq."+encodeURIComponent(campaignId)+"&creator_id=eq."+encodeURIComponent(creator.id));
+      const selected = Array.isArray(selectedRows) ? selectedRows.map(x=>x.asset_id) : [];
+      return json({ ok: true, assets: Array.isArray(rows) ? rows : [], selected_asset_ids:selected });
     }
     if (path === "/api/brand-spots/submit" && request.method === "POST") {
       const body = await readJson(request);
