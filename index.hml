@@ -4085,7 +4085,7 @@ async function publishPendingBrandSpots(env) {
         "<b>Campanie:</b> " + escapeTelegramHtml(campaign.title || "Campanie de promovare"),
         
         "<b>Fond de premiere:</b> " + escapeTelegramHtml(String(campaign.prize_pool_amount || 0) + " " + String(campaign.currency || "EUR")),
-        ...((Array.isArray(campaign.prize_structure) ? campaign.prize_structure : []).map((p, i) => "<b>Locul " + escapeTelegramHtml(p.place || (i+1)) + ":</b> " + escapeTelegramHtml(String(p.title || (p.type === "cash" ? "Premiu în bani" : "Premiu")) + " · " + String(p.type === "cash" ? (p.amount || 0) : (p.value || p.amount || 0)) + " " + String(campaign.currency || "EUR")))),
+        ...((Array.isArray(campaign.prize_structure) ? campaign.prize_structure : []).map((p, i) => "<b>Locul " + escapeTelegramHtml(p.place || (i+1)) + ":</b> " + escapeTelegramHtml(String(p.title || (p.type === "cash" ? "Premiu în bani" : "Premiu")) + " · " + String(p.type === "cash" ? (p.amount || 0) : (p.value || p.amount || 0)) + " " + String(campaign.currency || "EUR") + (p.description ? " · " + String(p.description) : "")))),
         "<b>Perioadă:</b> " + escapeTelegramHtml([campaign.starts_at || "De stabilit", campaign.ends_at || ""].filter(Boolean).join(" – ")),
         "<b>Înscrieri până la:</b> " + escapeTelegramHtml(campaign.application_deadline || "Conform paginii campaniei"),
         "<b>Locuri:</b> " + escapeTelegramHtml(campaign.max_creators || "Fără limită fixă"),
