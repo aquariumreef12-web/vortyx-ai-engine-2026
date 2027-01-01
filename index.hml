@@ -163,7 +163,7 @@ async function supabaseRequest(env, table, options = {}) {
 
 
 
-  if (!["creators", "matches", "telegram_access", "profiles", "vortyx_agency_modules", "vortyx_campaign_publications", "creator_ai_access", "creator_ai_settings", "creator_ai_usage"].includes(tableName)) {
+  if (!["creators", "matches", "telegram_access", "profiles", "vortyx_agency_modules", "vortyx_campaign_publications", "creator_ai_access", "creator_ai_settings", "creator_ai_usage", "rpc/vx_claim_creator_ai_photo_queue"].includes(tableName)) {
 
     throw new Error("Table not allowed.");
 
@@ -3844,13 +3844,85 @@ async function syncVortyxCampaigns(env) {
   return { ok: results.every(x => !x.error && !x.failed), modules: results };
 }
 
+async function processCreatorAiPhotoQueue(env) {
+  if (!env.AI || !env.VORTYX_BOT_STATE) return { skipped: true, reason: "Photo AI or queue KV binding unavailable." };
+  const claimed = await supabaseRequest(env, "rpc/vx_claim_creator_ai_photo_queue", { method: "POST", body: {} });
+  const job = Array.isArray(claimed) ? claimed[0] : null;
+  if (!job?.id) return { processed: 0 };
+  const resultKey = "creator-ai-photo-result:" + job.id;
+  try {
+    const cached = await env.VORTYX_BOT_STATE.get(resultKey, "json");
+    if (cached?.image) {
+      await supabaseRequest(env, "creator_ai_usage?id=eq." + encodeURIComponent(job.id), {
+        method: "PATCH",
+        body: { status: "completed", queue_state: "done", last_error: null, next_attempt_at: null, updated_at: new Date().toISOString() }
+      });
+      return { processed: 1, recovered: true };
+    }
+    const creator = await vxFindActiveCreator(env, job.tiktok_username);
+    if (!creator) {
+      await supabaseRequest(env, "creator_ai_usage?id=eq." + encodeURIComponent(job.id), {
+        method: "PATCH",
+        body: { status: "failed", queue_state: "cancelled", last_error: "Creatorul nu mai este activ în VORTYX.", next_attempt_at: null, updated_at: new Date().toISOString() }
+      });
+      return { processed: 1, cancelled: true };
+    }
+    const settingsRows = await supabaseRequest(env, "creator_ai_settings?select=photo_enabled&id=eq.1&limit=1");
+    if (!Array.isArray(settingsRows) || !settingsRows[0]?.photo_enabled) {
+      await supabaseRequest(env, "creator_ai_usage?id=eq." + encodeURIComponent(job.id), {
+        method: "PATCH",
+        body: { status: "failed", queue_state: "cancelled", last_error: "Generatorul foto a fost dezactivat de administrator.", next_attempt_at: null, updated_at: new Date().toISOString() }
+      });
+      return { processed: 1, cancelled: true };
+    }
+    const form = new FormData();
+    form.append("prompt", String(job.request_prompt || "").slice(0, 1500));
+    form.append("width", "1024");
+    form.append("height", "1024");
+    const formResponse = new Response(form);
+    const generated = await env.AI.run("@cf/black-forest-labs/flux-2-klein-4b", {
+      multipart: { body: formResponse.body, contentType: formResponse.headers.get("content-type") }
+    });
+    if (typeof generated?.image !== "string" || !generated.image) throw new Error("Empty image");
+    const image = "data:image/jpeg;base64," + generated.image;
+    await env.VORTYX_BOT_STATE.put(resultKey, JSON.stringify({ image }), { expirationTtl: 86400 });
+    await supabaseRequest(env, "creator_ai_usage?id=eq." + encodeURIComponent(job.id), {
+      method: "PATCH",
+      body: { status: "completed", queue_state: "done", last_error: null, next_attempt_at: null, updated_at: new Date().toISOString() }
+    });
+    return { processed: 1, completed: true };
+  } catch (error) {
+    const attempts = Math.max(1, Number(job.attempts) || 1);
+    const quota = isWorkersAIQuotaError(error);
+    const retryDelay = quota ? (attempts === 1 ? 60 : attempts === 2 ? 360 : 1440) : (attempts < 3 ? attempts * 15 : 0);
+    const terminal = retryDelay === 0;
+    const message = quota ? "Workers AI free allocation is still exhausted; retry scheduled." : String(error?.message || error).slice(0, 300);
+    await supabaseRequest(env, "creator_ai_usage?id=eq." + encodeURIComponent(job.id), {
+      method: "PATCH",
+      body: {
+        status: "failed",
+        queue_state: terminal ? "cancelled" : "pending",
+        next_attempt_at: terminal ? null : new Date(Date.now() + retryDelay * 60 * 1000).toISOString(),
+        last_error: message,
+        updated_at: new Date().toISOString()
+      }
+    });
+    console.error("Creator photo queue attempt failed:", { id: job.id, attempts, quota, error: String(error?.message || error).slice(0, 300) });
+    return { processed: 1, queuedAgain: !terminal, terminal, quota };
+  }
+}
+
 async function runVortyxScheduled(env, scheduledTime = Date.now()) {
+  const photoQueue = await processCreatorAiPhotoQueue(env).catch(error => {
+    console.error("VORTYX photo queue failed:", error.message);
+    return { ok: false, error: String(error?.message || error).slice(0, 250) };
+  });
   const campaignSync = await syncVortyxCampaigns(env).catch(error => {
     console.error("VORTYX campaign sync failed:", error.message);
     return { ok: false, error: String(error?.message || error).slice(0, 250) };
   });
   if (String(env.VORTYX_AUTOPUBLISH || "").toLowerCase() !== "true") {
-    return { ok: true, disabled: true, campaignSync, message: "News autopublish disabled; campaign sync runs independently." };
+    return { ok: true, disabled: true, campaignSync, photoQueue, message: "News autopublish disabled; campaign sync and creator photo queue run independently." };
   }
   if (!env.VORTYX_BOT_STATE) throw new Error("Bind KV namespace VORTYX_BOT_STATE before enabling automation.");
   const timezone = String(env.VORTYX_TIMEZONE || "Europe/Bucharest");
@@ -3861,7 +3933,7 @@ async function runVortyxScheduled(env, scheduledTime = Date.now()) {
   const dailyPosts = 10;
   const slot = Math.floor(clock.minuteOfDay / interval);
   const slotKey = `channel:${clock.dateKey}:${slot}`;
-  const results = { ok: true, date: clock.dateKey, timezone, dailyPosts, slot, campaignSync, channel: null, group: [] };
+  const results = { ok: true, date: clock.dateKey, timezone, dailyPosts, slot, campaignSync, photoQueue, channel: null, group: [] };
   if (!(await env.VORTYX_BOT_STATE.get(slotKey))) {
     try {
       results.channel = await publishScheduledNews(env, clock.dateKey, slot);
@@ -4010,9 +4082,10 @@ async function vxReserveCreatorAiUsage(env, username, engine) {
   if (limit > 0) {
     const start = new Date();
     start.setUTCHours(0, 0, 0, 0);
-    const rows = await supabaseRequest(env, "creator_ai_usage?select=id&engine=eq." + engine + "&created_at=gte." + encodeURIComponent(start.toISOString()));
+    const statusFilter = engine === "photo" ? "&status=in.(completed,started)" : "";
+    const rows = await supabaseRequest(env, "creator_ai_usage?select=id&engine=eq." + engine + "&created_at=gte." + encodeURIComponent(start.toISOString()) + statusFilter);
     if ((Array.isArray(rows) ? rows.length : 0) >= limit) {
-      return { ok: false, status: 429, error: "Limita zilnică VORTYX pentru acest motor a fost atinsă. Încearcă după resetarea zilnică." };
+      return { ok: false, status: 429, error: "Limita zilnică VORTYX pentru acest motor a fost atinsă. Cererile eșuate nu consumă limita." };
     }
   }
   const inserted = await supabaseRequest(env, "creator_ai_usage", {
@@ -4501,17 +4574,47 @@ export default {
       return await vxCreatorAiAccessRoute(request, env, path);
     }
 
+    /* VORTYX PHOTO AI: FLUX.2 Klein 4B with persistent zero-cost quota queue. */
+    if (path === "/api/image-status") {
+      if (request.method !== "GET") return json({ ok: false, error: "Method not allowed." }, 405);
+      const identity = await vxCreatorAiAuthorized(request, env);
+      if (!identity) return json({ ok: false, error: "Acces VORTYX Creator AI necesar." }, 403);
+      const id = String(new URL(request.url).searchParams.get("id") || "");
+      if (!/^[0-9a-f-]{36}$/i.test(id)) return json({ ok: false, error: "ID de cerere invalid." }, 400);
+      const rows = await supabaseRequest(env,
+        "creator_ai_usage?select=id,status,queue_state,last_error,tiktok_username&engine=eq.photo&id=eq." +
+        encodeURIComponent(id) + "&tiktok_username=eq." + encodeURIComponent(identity.tiktok_username) + "&limit=1");
+      const job = Array.isArray(rows) ? rows[0] : null;
+      if (!job) return json({ ok: false, error: "Cererea nu a fost găsită." }, 404);
+      if (job.queue_state === "done" || job.status === "completed") {
+        if (!env.VORTYX_BOT_STATE) return json({ ok: false, error: "Depozitul temporar pentru imagine nu este disponibil." }, 503);
+        const saved = await env.VORTYX_BOT_STATE.get("creator-ai-photo-result:" + id, "json");
+        if (!saved?.image) return json({ ok: false, status: "expired", error: "Imaginea a expirat din depozitul temporar. Trimite din nou cererea." }, 410);
+        return json({ ok: true, status: "completed", image: saved.image });
+      }
+      if (job.queue_state === "pending" || job.queue_state === "processing") {
+        return json({ ok: true, status: job.queue_state, message: job.queue_state === "pending" ? "Cererea este în coada foto și va fi reluată automat." : "Imaginea se generează." });
+      }
+      return json({ ok: false, status: "failed", error: job.last_error || "Generarea foto nu a putut fi finalizată." }, 503);
+    }
+
     /* CLOUDFLARE WORKERS AI IMAGE STUDIO: @cf/black-forest-labs/flux-2-klein-4b */
     if (path === "/api/image-create") {
-      if (request.method === "GET") return json({ok:true,version:"vortyx-photo-2",available:Boolean(env.AI)});
+      if (request.method === "GET") return json({ok:true,version:"vortyx-photo-3",available:Boolean(env.AI),queue:Boolean(env.VORTYX_BOT_STATE)});
       if (request.method !== "POST") return json({ok:false,error:"Method not allowed."},405);
       const creatorAiIdentity = await vxCreatorAiAuthorized(request, env);
       if (!creatorAiIdentity) return json({ok:false,error:"Acces VORTYX Creator AI necesar. Verifică username-ul TikTok și aprobarea agenției."},403);
       const body = await readJson(request);
       const prompt = String(body?.prompt || "").trim();
       if (!prompt || prompt.length > 1500) return json({ok:false,error:"Descrie imaginea (maximum 1500 caractere)."},400);
-      if (body?.image) return json({ok:false,error:"FLUX Schnell generează poze din text. Editarea unei poze nu este disponibilă aici."},400);
+      if (body?.image) return json({ok:false,error:"FLUX.2 Klein generează poze din text. Editarea unei poze nu este disponibilă aici."},400);
       if (!env.AI) return json({ok:false,error:"Serviciul foto nu este disponibil momentan."},503);
+      const queueKey = await vxSha256(creatorAiIdentity.tiktok_username + "|" + prompt);
+      const queuedRows = await supabaseRequest(env,
+        "creator_ai_usage?select=id,queue_state&engine=eq.photo&queue_key=eq." + queueKey +
+        "&queue_state=in.(pending,processing)&limit=1");
+      const queuedJob = Array.isArray(queuedRows) ? queuedRows[0] : null;
+      if (queuedJob) return json({ok:true,queued:true,queue_id:queuedJob.id,status:queuedJob.queue_state,message:"Această cerere este deja în coada foto. Nu am creat un duplicat."},202);
       const usage = await vxReserveCreatorAiUsage(env, creatorAiIdentity.tiktok_username, "photo");
       if (!usage.ok) return json({ok:false,error:usage.error},usage.status);
       try {
@@ -4528,11 +4631,31 @@ export default {
         });
         if (typeof result?.image !== "string" || !result.image) throw new Error("Empty image");
         await vxFinishCreatorAiUsage(env, usage.id, "completed");
-        return json({ok:true,version:"vortyx-photo-2",image:"data:image/jpeg;base64,"+result.image});
+        return json({ok:true,version:"vortyx-photo-3",image:"data:image/jpeg;base64,"+result.image});
       } catch (error) {
+        if (isWorkersAIQuotaError(error) && usage.id && env.VORTYX_BOT_STATE) {
+          try {
+            await supabaseRequest(env, "creator_ai_usage?id=eq." + encodeURIComponent(usage.id), {
+              method: "PATCH",
+              body: {
+                status: "failed",
+                queue_state: "pending",
+                request_prompt: prompt,
+                queue_key: queueKey,
+                attempts: 0,
+                next_attempt_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+                last_error: "Workers AI free allocation exhausted; waiting for quota recovery.",
+                updated_at: new Date().toISOString()
+              }
+            });
+            return json({ok:true,queued:true,queue_id:usage.id,status:"pending",message:"Cota Cloudflare este epuizată. Cererea a fost salvată și va fi reluată automat când serviciul permite din nou generarea. Nu trebuie să o trimiți încă o dată."},202);
+          } catch (queueError) {
+            console.error("Creator photo queue insert failed:", queueError.message);
+          }
+        }
         await vxFinishCreatorAiUsage(env, usage.id, "failed");
-        if (isWorkersAIQuotaError(error)) return json({ok:false,error:"Cota foto Cloudflare a fost atinsă. Încearcă după resetarea cotei."},429);
-        return json({ok:false,version:"vortyx-photo-2",error:"Cloudflare nu a returnat imaginea. Serviciul foto este momentan indisponibil."},503);
+        if (isWorkersAIQuotaError(error)) return json({ok:false,error:"Cota foto Cloudflare este epuizată. Cererea nu a putut fi pusă în coadă; încearcă după revenirea cotei."},429);
+        return json({ok:false,version:"vortyx-photo-3",error:"Cloudflare nu a returnat imaginea. Serviciul foto este momentan indisponibil."},503);
       }
     }
 
