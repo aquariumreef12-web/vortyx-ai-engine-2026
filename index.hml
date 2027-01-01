@@ -3943,10 +3943,11 @@ async function vxBrandSpotsRoute(request, env, path) {
     }
     if (path === "/api/brand-spots/apply" && request.method === "POST") {
       const body = await readJson(request);
+      if (body.accept_terms !== true) return json({ ok: false, error: "Confirmă că ai citit cerințele și condițiile campaniei." }, 400);
       const campaignId = String(body.campaign_id || "");
       if (!/^[0-9a-f-]{36}$/i.test(campaignId)) return json({ ok: false, error: "Campanie invalidă." }, 400);
       const campaigns = await supabaseRequest(env,
-        "brand_partnership_campaigns?select=id,status,public_listing,eligible_received_amount,max_creators,application_deadline&id=eq." + encodeURIComponent(campaignId) + "&limit=1");
+        "brand_partnership_campaigns?select=id,title,public_brief,requirements,creator_share_percent,status,public_listing,eligible_received_amount,max_creators,application_deadline&id=eq." + encodeURIComponent(campaignId) + "&limit=1");
       const campaign = Array.isArray(campaigns) ? campaigns[0] : null;
       if (!campaign || campaign.status !== "active" || campaign.public_listing !== true || Number(campaign.eligible_received_amount || 0) <= 0) return json({ ok: false, error: "Această campanie nu acceptă înscrieri." }, 404);
       if (campaign.application_deadline && campaign.application_deadline < new Date().toISOString().slice(0,10)) return json({ ok: false, error: "Perioada de înscriere s-a încheiat." }, 409);
@@ -3960,7 +3961,7 @@ async function vxBrandSpotsRoute(request, env, path) {
       if (Array.isArray(existing) && existing.length) return json({ ok: false, error: "Ești deja înscris la această campanie." }, 409);
       const created = await supabaseRequest(env, "brand_spot_applications", {
         method: "POST",
-        body: { campaign_id: campaignId, creator_id: creator.id, tiktok_username: username, status: "applied" }
+        body: { campaign_id: campaignId, creator_id: creator.id, tiktok_username: username, status: "applied", terms_accepted_at: new Date().toISOString(), brief_snapshot: { title: campaign.title, public_brief: campaign.public_brief, requirements: campaign.requirements, creator_share_percent: campaign.creator_share_percent } }
       });
       return json({ ok: true, application: Array.isArray(created) ? created[0] : created, message: "Înscrierea a fost înregistrată. Participarea devine confirmată numai după selecția VORTYX." }, 201);
     }
