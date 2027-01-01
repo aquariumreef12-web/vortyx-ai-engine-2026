@@ -4448,9 +4448,11 @@ async function vxCreatorAiAccessRoute(request, env, path) {
   if (!/^[a-z0-9._]{2,24}$/.test(username)) {
     return json({ ok: false, error: "Introdu un username TikTok valid, fără @." }, 400);
   }
+  let stage = "verificare_creator";
   try {
     const creator = await vxFindActiveCreator(env, username);
     if (!creator) return json({ ok: false, error: "Username-ul nu apare ca activ în registrul VORTYX. Contactează administratorul agenției." }, 403);
+    stage = "citire_aprobare";
     const existing = await vxCreatorAccessRecord(env, username);
     if (path === "/api/creator-ai/request") {
       if (existing?.status === "pending_admin") {
@@ -4477,14 +4479,17 @@ async function vxCreatorAiAccessRoute(request, env, path) {
       if (!existing || existing.status !== "approved") return json({ ok: false, error: "Accesul nu este încă aprobat de administratorul VORTYX." }, 403);
       const pin = String(body.pin || "").trim().toUpperCase();
       if (!/^[A-Z0-9]{6,8}$/.test(pin)) return json({ ok: false, error: "Alege un PIN personal de 6–8 caractere, folosind litere și/sau cifre." }, 400);
+      stage = "validare_pin";
       const ip = request.headers.get("CF-Connecting-IP") || "unknown";
       let pinHash = existing.activation_secret_hash;
       const isFirstPinSetup = !pinHash;
       if (isFirstPinSetup) {
         // La prima activare nu există încă un PIN de ghicit.
         // Nu depindem de KV/rate-limit până când creatorul își creează primul PIN.
+        stage = "generare_hash_pin";
         pinHash = await vxHashCreatorPin(pin);
       } else {
+        stage = "verificare_limita_pin";
         const rate = await vxCreatorPinRateState(env, username, ip);
         if (!rate.ok) return json({ ok: false, error: "Prea multe încercări. Încearcă din nou peste 15 minute." }, 429);
         const valid = await vxVerifyCreatorPin(pin, pinHash);
@@ -4494,8 +4499,10 @@ async function vxCreatorAiAccessRoute(request, env, path) {
         }
         if (!String(pinHash).startsWith("pbkdf2$")) pinHash = await vxHashCreatorPin(pin);
       }
+      stage = "generare_token";
       const token = vxRandomToken(32);
       const now = new Date().toISOString();
+      stage = "salvare_pin_in_baza_de_date";
       await supabaseRequest(env, "creator_ai_access?tiktok_username=eq." + encodeURIComponent(username), {
         method: "PATCH",
         body: {
@@ -4515,8 +4522,21 @@ async function vxCreatorAiAccessRoute(request, env, path) {
     }
     return json({ ok: false, error: "Not found." }, 404);
   } catch (error) {
-    console.error("Creator AI access error:", error.message);
-    return json({ ok: false, error: "Nu am putut verifica accesul momentan. Încearcă din nou." }, 503);
+    console.error("Creator AI access error at stage:", stage, error?.message || "unknown");
+    const stageLabels = {
+      verificare_creator: "verificarea creatorului",
+      citire_aprobare: "citirea aprobării",
+      validare_pin: "validarea PIN-ului",
+      generare_hash_pin: "generarea securizată a PIN-ului",
+      verificare_limita_pin: "verificarea limitei de încercări",
+      generare_token: "generarea sesiunii",
+      salvare_pin_in_baza_de_date: "salvarea PIN-ului în baza de date"
+    };
+    return json({
+      ok: false,
+      error: "Activarea s-a oprit la etapa: " + (stageLabels[stage] || "verificare internă") + ".",
+      stage
+    }, 503);
   }
 }
 
