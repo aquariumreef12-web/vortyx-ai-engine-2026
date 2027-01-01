@@ -4328,12 +4328,7 @@ export default {
     const path = getPath(request.url);
 
     const method = request.method.toUpperCase();
-    if (path.startsWith("/api/brand-spots/")) {
-      return vxBrandSpotsRoute(request, env, path);
-    }
-
-
-    if(path==="/api/public-creator-birthdays"){
+if(path==="/api/public-creator-birthdays"){
       if(method!=="GET")return json({ok:false,error:"Method not allowed."},405);
       try{
         const parts=new Intl.DateTimeFormat("en-GB",{timeZone:"Europe/Bucharest",month:"numeric",day:"numeric"}).formatToParts(new Date());
@@ -4378,6 +4373,11 @@ export default {
       });
 
     }
+
+    if (path.startsWith("/api/brand-spots/")) {
+      return vxBrandSpotsRoute(request, env, path);
+    }
+
 
 
 
