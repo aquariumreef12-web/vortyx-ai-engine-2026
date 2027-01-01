@@ -3952,7 +3952,7 @@ async function vxBrandSpotsRoute(request, env, path) {
       if (campaign.application_deadline && campaign.application_deadline < new Date().toISOString().slice(0,10)) return json({ ok: false, error: "Perioada de înscriere s-a încheiat." }, 409);
       if (campaign.max_creators) {
         const current = await supabaseRequest(env,
-          "brand_spot_applications?select=id&campaign_id=eq." + encodeURIComponent(campaignId) + "&status=in.(applied,selected)&limit=500");
+          "brand_spot_applications?select=id&campaign_id=eq." + encodeURIComponent(campaignId) + "&status=eq.selected&limit=500");
         if (Array.isArray(current) && current.length >= Number(campaign.max_creators)) return json({ ok: false, error: "Locurile disponibile pentru această campanie au fost ocupate." }, 409);
       }
       const existing = await supabaseRequest(env,
