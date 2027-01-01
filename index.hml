@@ -4169,7 +4169,7 @@ async function publishPendingBrandSpotAssets(env) {
           form.append("caption", caption);
           form.append("parse_mode", "HTML");
           const blob = new Blob([buffer], { type: contentType });
-          if (kind === "image" && buffer.byteLength <= 10 * 1024 * 1024 && ["image/jpeg", "image/png"].includes(contentType)) {
+          if (contentType.startsWith("image/") && buffer.byteLength <= 10 * 1024 * 1024 && ["image/jpeg", "image/png"].includes(contentType)) {
             form.append("photo", blob, "vortyx-brand-spot." + ext);
             sent = await fetch("https://api.telegram.org/bot" + getTelegramToken(env) + "/sendPhoto", { method: "POST", body: form });
           } else if (kind === "video" && contentType === "video/mp4") {
