@@ -34,8 +34,11 @@ const VORTYX_TOPIC_CONFIG = Object.freeze({
   "860": { name: "TOP CREATOR", category: "rankings", instruction: "Răspunde despre performanță, clasamente, obiective și progresul creatorilor. Nu inventa poziții sau statistici." },
   "861": { name: "CREATOR GROWTH", category: "growth", instruction: "Oferă recomandări practice de analiză și dezvoltare a creatorilor: conținut, consecvență, comunitate și optimizarea LIVE-urilor." },
   "862": { name: "ACADEMIA VORTYX", category: "academy", instruction: "Explică pas cu pas, ca într-o lecție: competențe LIVE, comunicare, strategie, siguranță și exerciții." },
-  "863": { name: "VORTYX NEWS", category: "news", instruction: "Răspunde despre știri TikTok LIVE recente și verificate. Pentru comanda /stiri folosește fluxul editorial NEWS." }
+  "863": { name: "VORTYX NEWS", category: "news", instruction: "Răspunde despre știri TikTok LIVE recente și verificate. Pentru comanda /stiri folosește fluxul editorial NEWS." },
+  "1064": { name: "🔥 VORTYX BRAND SPOT", category: "brand_spots", instruction: "Răspunde despre campaniile VORTYX BRAND SPOT, materialele promoționale, înscriere, livrabile, linkurile postărilor și premiile afișate. Nu promite premii sau selecții care nu sunt confirmate în campanie." }
 });
+
+const VORTYX_BRAND_SPOTS_THREAD_ID = 1064;
 
 function getVortyxTopic(message) {
   const rawId = message?.message_thread_id;
@@ -4056,15 +4059,14 @@ async function vxBrandSpotsRoute(request, env, path) {
 }
 
 async function ensureBrandSpotsTopic(env) {
-  if (!env.VORTYX_BOT_STATE) throw new Error("KV VORTYX_BOT_STATE unavailable.");
-  const saved = await env.VORTYX_BOT_STATE.get("brand-spots-topic-id");
-  if (saved) return Number(saved);
   const chatId = String(env.VORTYX_GROUP_ID || "").trim();
   if (!chatId) throw new Error("VORTYX_GROUP_ID is not configured.");
-  const created = await telegramApi(env, "createForumTopic", { chat_id: chatId, name: "VORTYX BRAND SPOTS", icon_color: 7322096 });
-  const threadId = Number(created?.result?.message_thread_id || 0);
-  if (!threadId) throw new Error("Telegram did not return a topic ID.");
-  await env.VORTYX_BOT_STATE.put("brand-spots-topic-id", String(threadId));
+  // Topic existent, confirmat de administrator: 🔥 VORTYX BRAND SPOT (1064).
+  // Nu crea alt topic și nu folosi un ID KV vechi.
+  const threadId = VORTYX_BRAND_SPOTS_THREAD_ID;
+  if (env.VORTYX_BOT_STATE) {
+    await env.VORTYX_BOT_STATE.put("brand-spots-topic-id", String(threadId));
+  }
   return threadId;
 }
 
