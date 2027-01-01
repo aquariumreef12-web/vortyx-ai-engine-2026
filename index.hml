@@ -163,7 +163,7 @@ async function supabaseRequest(env, table, options = {}) {
 
 
 
-  if (!["creators", "matches", "telegram_access", "profiles", "vortyx_agency_modules", "vortyx_campaign_publications", "creator_ai_access", "creator_ai_settings", "creator_ai_usage", "rpc/vx_claim_creator_ai_photo_queue"].includes(tableName)) {
+  if (!["creators", "matches", "telegram_access", "profiles", "vortyx_agency_modules", "vortyx_campaign_publications", "creator_ai_access", "creator_ai_settings", "creator_ai_usage", "brand_partnership_campaigns", "brand_spot_applications", "brand_spot_earnings", "brand_campaign_deliverables", "rpc/vx_claim_creator_ai_photo_queue"].includes(tableName)) {
 
     throw new Error("Table not allowed.");
 
@@ -3912,9 +3912,143 @@ async function processCreatorAiPhotoQueue(env) {
   }
 }
 
+
+async function vxBrandSpotsRoute(request, env, path) {
+  const identity = await vxCreatorAiAuthorized(request, env);
+  if (!identity) return json({ ok: false, error: "Acces disponibil numai creatorilor activi VORTYX cu profil TikTok verificat și aprobat." }, 403);
+  const username = vxNormalizeTikTokUsername(identity.tiktok_username);
+  const creator = await vxFindActiveCreator(env, username);
+  if (!creator) return json({ ok: false, error: "Creatorul nu mai este activ în VORTYX." }, 403);
+  try {
+    if (path === "/api/brand-spots/campaigns" && request.method === "GET") {
+      const rows = await supabaseRequest(env,
+        "brand_partnership_campaigns?select=id,company_name,title,country_code,campaign_type,budget,currency,starts_at,ends_at,application_deadline,public_brief,requirements,max_creators,creator_share_percent,eligible_received_amount,status,public_listing&public_listing=eq.true&status=eq.active&order=starts_at.asc&limit=100");
+      return json({ ok: true, campaigns: Array.isArray(rows) ? rows : [], username });
+    }
+    if (path === "/api/brand-spots/me" && request.method === "GET") {
+      const rows = await supabaseRequest(env,
+        "brand_spot_applications?select=id,campaign_id,tiktok_username,status,activity_points,deliverable_points,result_points,allocation_points,allocated_amount,paid_amount,created_at,updated_at,selected_at&creator_id=eq." + encodeURIComponent(creator.id) + "&order=created_at.desc&limit=100");
+      const apps = Array.isArray(rows) ? rows : [];
+      const campaignIds = [...new Set(apps.map(x => x.campaign_id).filter(Boolean))];
+      let campaigns = [];
+      if (campaignIds.length) campaigns = await supabaseRequest(env,
+        "brand_partnership_campaigns?select=id,title,company_name,currency,starts_at,ends_at,status& id=in.(" + campaignIds.join(",") + ")");
+      const map = new Map((Array.isArray(campaigns) ? campaigns : []).map(x => [x.id, x]));
+      return json({ ok: true, applications: apps.map(x => ({ ...x, campaign: map.get(x.campaign_id) || null })) });
+    }
+    if (path === "/api/brand-spots/earnings" && request.method === "GET") {
+      const rows = await supabaseRequest(env,
+        "brand_spot_earnings?select=id,campaign_id,tiktok_username,allocation_points,amount,currency,status,created_at,approved_at,paid_at&creator_id=eq." + encodeURIComponent(creator.id) + "&order=created_at.desc&limit=100");
+      return json({ ok: true, earnings: Array.isArray(rows) ? rows : [] });
+    }
+    if (path === "/api/brand-spots/apply" && request.method === "POST") {
+      const body = await readJson(request);
+      const campaignId = String(body.campaign_id || "");
+      if (!/^[0-9a-f-]{36}$/i.test(campaignId)) return json({ ok: false, error: "Campanie invalidă." }, 400);
+      const campaigns = await supabaseRequest(env,
+        "brand_partnership_campaigns?select=id,status,public_listing,max_creators,application_deadline& id=eq." + encodeURIComponent(campaignId) + "&limit=1");
+      const campaign = Array.isArray(campaigns) ? campaigns[0] : null;
+      if (!campaign || campaign.status !== "active" || campaign.public_listing !== true) return json({ ok: false, error: "Această campanie nu acceptă înscrieri." }, 404);
+      if (campaign.application_deadline && campaign.application_deadline < new Date().toISOString().slice(0,10)) return json({ ok: false, error: "Perioada de înscriere s-a încheiat." }, 409);
+      if (campaign.max_creators) {
+        const current = await supabaseRequest(env,
+          "brand_spot_applications?select=id&campaign_id=eq." + encodeURIComponent(campaignId) + "&status=in.(applied,selected)&limit=500");
+        if (Array.isArray(current) && current.length >= Number(campaign.max_creators)) return json({ ok: false, error: "Locurile disponibile pentru această campanie au fost ocupate." }, 409);
+      }
+      const existing = await supabaseRequest(env,
+        "brand_spot_applications?select=id,status&campaign_id=eq." + encodeURIComponent(campaignId) + "&creator_id=eq." + encodeURIComponent(creator.id) + "&limit=1");
+      if (Array.isArray(existing) && existing.length) return json({ ok: false, error: "Ești deja înscris la această campanie." }, 409);
+      const created = await supabaseRequest(env, "brand_spot_applications", {
+        method: "POST",
+        body: { campaign_id: campaignId, creator_id: creator.id, tiktok_username: username, status: "applied" }
+      });
+      return json({ ok: true, application: Array.isArray(created) ? created[0] : created, message: "Înscrierea a fost înregistrată. Participarea devine confirmată numai după selecția VORTYX." }, 201);
+    }
+    if (path === "/api/brand-spots/withdraw" && request.method === "POST") {
+      const body = await readJson(request);
+      const applicationId = String(body.application_id || "");
+      if (!/^[0-9a-f-]{36}$/i.test(applicationId)) return json({ ok: false, error: "Înscriere invalidă." }, 400);
+      const rows = await supabaseRequest(env,
+        "brand_spot_applications?id=eq." + encodeURIComponent(applicationId) + "&creator_id=eq." + encodeURIComponent(creator.id) + "&status=eq.applied",
+        { method: "PATCH", body: { status: "withdrawn", updated_at: new Date().toISOString() } });
+      if (!Array.isArray(rows) || !rows.length) return json({ ok: false, error: "Nu poți retrage această înscriere. Contactează VORTYX dacă ai fost deja selectat." }, 409);
+      return json({ ok: true, message: "Înscriere retrasă." });
+    }
+    return json({ ok: false, error: "Rută Brand Spots necunoscută sau metodă neacceptată." }, 404);
+  } catch (error) {
+    console.error("VORTYX Brand Spots API:", error.message);
+    return json({ ok: false, error: "Serviciul Brand Spots este temporar indisponibil." }, 503);
+  }
+}
+
+async function ensureBrandSpotsTopic(env) {
+  if (!env.VORTYX_BOT_STATE) throw new Error("KV VORTYX_BOT_STATE unavailable.");
+  const saved = await env.VORTYX_BOT_STATE.get("brand-spots-topic-id");
+  if (saved) return Number(saved);
+  const chatId = String(env.VORTYX_GROUP_ID || "").trim();
+  if (!chatId) throw new Error("VORTYX_GROUP_ID is not configured.");
+  const created = await telegramApi(env, "createForumTopic", { chat_id: chatId, name: "VORTYX BRAND SPOTS", icon_color: 7322096 });
+  const threadId = Number(created?.result?.message_thread_id || 0);
+  if (!threadId) throw new Error("Telegram did not return a topic ID.");
+  await env.VORTYX_BOT_STATE.put("brand-spots-topic-id", String(threadId));
+  return threadId;
+}
+
+async function publishPendingBrandSpots(env) {
+  if (!env.VORTYX_BOT_STATE || !env.VORTYX_GROUP_ID || !getTelegramToken(env)) return { skipped: true, reason: "Telegram group, bot token or KV is not configured." };
+  const rows = await supabaseRequest(env,
+    "brand_partnership_campaigns?select=id,title,company_name,country_code,campaign_type,budget,currency,starts_at,ends_at,application_deadline,public_brief,requirements,max_creators,creator_share_percent,status,public_listing,telegram_published_at&status=eq.active&public_listing=eq.true&telegram_published_at=is.null&limit=20");
+  const campaigns = Array.isArray(rows) ? rows : [];
+  if (!campaigns.length) return { published: 0 };
+  const threadId = await ensureBrandSpotsTopic(env);
+  const results = [];
+  for (const campaign of campaigns) {
+    const key = "brand-spot-published:" + campaign.id;
+    let messageId = await env.VORTYX_BOT_STATE.get(key);
+    if (!messageId) {
+      const url = "https://aquariumreef12-web.github.io/vortyx-international1/creator-campaigns.html?id=" + encodeURIComponent(campaign.id);
+      const money = campaign.budget == null ? "Conform contract" : String(campaign.budget) + " " + String(campaign.currency || "EUR");
+      const text = [
+        "🔥 <b>VORTYX BRAND SPOT</b>",
+        "",
+        "<b>Brand:</b> " + escapeTelegramHtml(campaign.company_name || "Brand partener"),
+        "<b>Campanie:</b> " + escapeTelegramHtml(campaign.title || "Campanie de promovare"),
+        "<b>Buget contract:</b> " + escapeTelegramHtml(money),
+        "<b>Fond creatori:</b> " + escapeTelegramHtml(String(campaign.creator_share_percent ?? 50) + "% din suma eligibilă încasată"),
+        "<b>Perioadă:</b> " + escapeTelegramHtml([campaign.starts_at || "De stabilit", campaign.ends_at || ""].filter(Boolean).join(" – ")),
+        "<b>Înscrieri până la:</b> " + escapeTelegramHtml(campaign.application_deadline || "Conform paginii campaniei"),
+        "<b>Locuri:</b> " + escapeTelegramHtml(campaign.max_creators || "Fără limită fixă"),
+        "",
+        escapeTelegramHtml(campaign.public_brief || "Consultă descrierea și cerințele complete pe pagina campaniei."),
+        "",
+        "<a href=\"" + url + "\">Vezi campania și înscrie-te</a>",
+        "",
+        "<i>Înscrierea nu garantează selecția. Participarea și recompensa sunt confirmate după acceptarea condițiilor campaniei.</i>"
+      ].join("\n");
+      const sent = await telegramApi(env, "sendMessage", {
+        chat_id: String(env.VORTYX_GROUP_ID), message_thread_id: threadId,
+        text, parse_mode: "HTML", disable_web_page_preview: true
+      });
+      messageId = String(sent?.result?.message_id || "");
+      if (!messageId) throw new Error("Telegram message ID missing.");
+      await env.VORTYX_BOT_STATE.put(key, messageId, { expirationTtl: 60 * 60 * 24 * 365 });
+    }
+    await supabaseRequest(env, "brand_partnership_campaigns?id=eq." + encodeURIComponent(campaign.id), {
+      method: "PATCH",
+      body: { telegram_published_at: new Date().toISOString(), telegram_message_id: Number(messageId), telegram_chat_id: Number(env.VORTYX_GROUP_ID), telegram_thread_id: threadId, published_at: new Date().toISOString() }
+    });
+    results.push({ campaign_id: campaign.id, message_id: messageId, thread_id: threadId });
+  }
+  return { published: results.length, results };
+}
+
 async function runVortyxScheduled(env, scheduledTime = Date.now()) {
   const photoQueue = await processCreatorAiPhotoQueue(env).catch(error => {
     console.error("VORTYX photo queue failed:", error.message);
+    return { ok: false, error: String(error?.message || error).slice(0, 250) };
+  });
+  const brandSpots = await publishPendingBrandSpots(env).catch(error => {
+    console.error("VORTYX Brand Spots publish failed:", error.message);
     return { ok: false, error: String(error?.message || error).slice(0, 250) };
   });
   const campaignSync = await syncVortyxCampaigns(env).catch(error => {
@@ -3922,7 +4056,7 @@ async function runVortyxScheduled(env, scheduledTime = Date.now()) {
     return { ok: false, error: String(error?.message || error).slice(0, 250) };
   });
   if (String(env.VORTYX_AUTOPUBLISH || "").toLowerCase() !== "true") {
-    return { ok: true, disabled: true, campaignSync, photoQueue, message: "News autopublish disabled; campaign sync and creator photo queue run independently." };
+    return { ok: true, disabled: true, campaignSync, photoQueue, brandSpots, message: "News autopublish disabled; campaign sync and creator photo queue run independently." };
   }
   if (!env.VORTYX_BOT_STATE) throw new Error("Bind KV namespace VORTYX_BOT_STATE before enabling automation.");
   const timezone = String(env.VORTYX_TIMEZONE || "Europe/Bucharest");
@@ -3933,7 +4067,7 @@ async function runVortyxScheduled(env, scheduledTime = Date.now()) {
   const dailyPosts = 10;
   const slot = Math.floor(clock.minuteOfDay / interval);
   const slotKey = `channel:${clock.dateKey}:${slot}`;
-  const results = { ok: true, date: clock.dateKey, timezone, dailyPosts, slot, campaignSync, photoQueue, channel: null, group: [] };
+  const results = { ok: true, date: clock.dateKey, timezone, dailyPosts, slot, campaignSync, photoQueue, brandSpots, channel: null, group: [] };
   if (!(await env.VORTYX_BOT_STATE.get(slotKey))) {
     try {
       results.channel = await publishScheduledNews(env, clock.dateKey, slot);
@@ -4194,6 +4328,10 @@ export default {
     const path = getPath(request.url);
 
     const method = request.method.toUpperCase();
+    if (path.startsWith("/api/brand-spots/")) {
+      return vxBrandSpotsRoute(request, env, path);
+    }
+
 
     if(path==="/api/public-creator-birthdays"){
       if(method!=="GET")return json({ok:false,error:"Method not allowed."},405);
