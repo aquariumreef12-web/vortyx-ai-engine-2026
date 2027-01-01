@@ -166,7 +166,7 @@ async function supabaseRequest(env, table, options = {}) {
 
 
 
-  if (!["creators", "matches", "telegram_access", "profiles", "vortyx_agency_modules", "vortyx_campaign_publications", "creator_ai_access", "creator_ai_settings", "creator_ai_usage", "brand_partnership_campaigns", "brand_spot_applications", "brand_spot_earnings", "brand_campaign_deliverables", "rpc/vx_claim_creator_ai_photo_queue"].includes(tableName)) {
+  if (!["creators", "matches", "telegram_access", "profiles", "vortyx_agency_modules", "vortyx_campaign_publications", "creator_ai_access", "creator_ai_settings", "creator_ai_usage", "brand_partnership_campaigns", "brand_spot_applications", "brand_spot_assets", "brand_spot_asset_selections", "brand_spot_tracking", "brand_spot_submissions", "brand_spot_earnings", "brand_campaign_deliverables", "rpc/vx_claim_creator_ai_photo_queue"].includes(tableName)) {
 
     throw new Error("Table not allowed.");
 
