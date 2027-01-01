@@ -3965,7 +3965,9 @@ async function vxBrandSpotsRoute(request, env, path) {
       const map = new Map((Array.isArray(campaigns) ? campaigns : []).map(x => [x.id, x]));
       const rewards = campaignIds.length ? await supabaseRequest(env,"brand_spot_earnings?select=id,campaign_id,amount,currency,reward_type,reward_title,reward_description,reward_value,reward_status,status,paid_at&creator_id=eq."+encodeURIComponent(creator.id)+"&campaign_id=in.("+campaignIds.join(",")+")") : [];
       const rewardMap = new Map((Array.isArray(rewards)?rewards:[]).map(x=>[x.campaign_id,x]));
-      return json({ ok: true, applications: apps.map(x => ({ ...x, campaign: map.get(x.campaign_id) || null, reward: rewardMap.get(x.campaign_id) || null })) });
+      const trackingRows = campaignIds.length ? await supabaseRequest(env,"brand_spot_tracking?select=campaign_id,clicks,attributed_applications,verified_signups,verified_reach,engagement_count&creator_id=eq."+encodeURIComponent(creator.id)+"&campaign_id=in.("+campaignIds.join(",")+")") : [];
+      const trackingMap = new Map((Array.isArray(trackingRows)?trackingRows:[]).map(x=>[x.campaign_id,x]));
+      return json({ ok: true, applications: apps.map(x => ({ ...x, campaign: map.get(x.campaign_id) || null, reward: rewardMap.get(x.campaign_id) || null, tracking: trackingMap.get(x.campaign_id) || null })) });
     }
 
     if (path === "/api/brand-spots/assets/select" && request.method === "POST") {
