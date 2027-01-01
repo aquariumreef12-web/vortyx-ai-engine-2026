@@ -4502,13 +4502,15 @@ async function vxCreatorAiAccessRoute(request, env, path) {
       stage = "generare_token";
       const token = vxRandomToken(32);
       const now = new Date().toISOString();
+      stage = "calcul_hash_token";
+      const tokenHash = await vxSha256(token);
       stage = "salvare_pin_in_baza_de_date";
       await supabaseRequest(env, "creator_ai_access?tiktok_username=eq." + encodeURIComponent(username), {
         method: "PATCH",
         body: {
           activation_secret_hash: pinHash,
           verification_expires_at: new Date(Date.now() + 365 * 86400000).toISOString(),
-          token_hash: await vxSha256(token),
+          token_hash: tokenHash,
           token_expires_at: new Date(Date.now() + 30 * 86400000).toISOString(),
           last_used_at: now,
           updated_at: now
@@ -4530,6 +4532,7 @@ async function vxCreatorAiAccessRoute(request, env, path) {
       generare_hash_pin: "generarea securizată a PIN-ului",
       verificare_limita_pin: "verificarea limitei de încercări",
       generare_token: "generarea sesiunii",
+      calcul_hash_token: "calcularea amprentei sesiunii",
       salvare_pin_in_baza_de_date: "salvarea PIN-ului în baza de date"
     };
     return json({
