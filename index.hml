@@ -3914,12 +3914,12 @@ async function processCreatorAiPhotoQueue(env) {
 
 
 async function vxBrandSpotsRoute(request, env, path) {
-  const identity = await vxCreatorAiAuthorized(request, env);
-  if (!identity) return json({ ok: false, error: "Acces disponibil numai creatorilor activi VORTYX cu profil TikTok verificat și aprobat." }, 403);
-  const username = vxNormalizeTikTokUsername(identity.tiktok_username);
-  const creator = await vxFindActiveCreator(env, username);
-  if (!creator) return json({ ok: false, error: "Creatorul nu mai este activ în VORTYX." }, 403);
   try {
+    const identity = await vxCreatorAiAuthorized(request, env);
+    if (!identity) return json({ ok: false, error: "Acces disponibil numai creatorilor activi VORTYX cu profil TikTok verificat și aprobat." }, 403);
+    const username = vxNormalizeTikTokUsername(identity.tiktok_username);
+    const creator = await vxFindActiveCreator(env, username);
+    if (!creator) return json({ ok: false, error: "Creatorul nu mai este activ în VORTYX." }, 403);
     if (path === "/api/brand-spots/campaigns" && request.method === "GET") {
       const rows = await supabaseRequest(env,
         "brand_partnership_campaigns?select=id,company_name,title,country_code,campaign_type,budget,currency,starts_at,ends_at,application_deadline,public_brief,requirements,max_creators,creator_share_percent,eligible_received_amount,status,public_listing&public_listing=eq.true&eligible_received_amount=gt.0&status=eq.active&order=starts_at.asc&limit=100");
