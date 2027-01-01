@@ -4317,6 +4317,44 @@ async function vxFinishCreatorAiUsage(env, id, status) {
     console.error("Creator AI usage update failed:", error.message);
   }
 }
+function vxPinHex(bytes) {
+  return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
+}
+async function vxHashCreatorPin(pin) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations: 120000, hash: "SHA-256" }, key, 256);
+  return "pbkdf2$120000$" + vxPinHex(salt) + "$" + vxPinHex(bits);
+}
+async function vxVerifyCreatorPin(pin, stored) {
+  const value = String(stored || "");
+  if (value.startsWith("pbkdf2$")) {
+    const parts = value.split("$");
+    if (parts.length !== 4 || Number(parts[1]) < 100000) return false;
+    const saltHex = parts[2];
+    if (!/^(?:[0-9a-f]{2}){16}$/i.test(saltHex) || !/^(?:[0-9a-f]{2}){32}$/i.test(parts[3])) return false;
+    const salt = new Uint8Array(saltHex.match(/.{2}/g).map(x => parseInt(x, 16)));
+    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveBits"]);
+    const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations: Number(parts[1]), hash: "SHA-256" }, key, 256);
+    const actual = vxPinHex(bits), expected = parts[3].toLowerCase();
+    let diff = actual.length ^ expected.length;
+    for (let i = 0; i < Math.min(actual.length, expected.length); i++) diff |= actual.charCodeAt(i) ^ expected.charCodeAt(i);
+    return diff === 0;
+  }
+  // Compatibilitate temporară cu hash-urile SHA-256 ale PIN-urilor vechi.
+  return /^[0-9a-f]{64}$/i.test(value) && (await vxSha256(pin)) === value.toLowerCase();
+}
+async function vxCreatorPinRateState(env, username, ip, failed = false, clear = false) {
+  if (!env.VORTYX_BOT_STATE) return { ok: false, count: 0 };
+  const ipHash = await vxSha256(String(ip || "unknown").slice(0, 100));
+  const key = "creator-pin-fail:" + username + ":" + ipHash;
+  if (clear) { await env.VORTYX_BOT_STATE.delete(key); return { ok: true, count: 0 }; }
+  const count = Number(await env.VORTYX_BOT_STATE.get(key) || 0);
+  if (!failed) return { ok: count < 5, count };
+  const next = count + 1;
+  await env.VORTYX_BOT_STATE.put(key, String(next), { expirationTtl: 900 });
+  return { ok: next < 5, count: next };
+}
 async function vxCreatorAiAccessRoute(request, env, path) {
   if (request.method !== "POST") return json({ ok: false, error: "Method not allowed." }, 405);
   const body = await readJson(request);
@@ -4330,59 +4368,58 @@ async function vxCreatorAiAccessRoute(request, env, path) {
     const existing = await vxCreatorAccessRecord(env, username);
     if (path === "/api/creator-ai/request") {
       if (existing?.status === "pending_admin") {
-        return json({ ok: true, status: "pending_admin", message: "Solicitarea este deja la administrator pentru verificarea profilului. Nu solicita un cod nou." });
+        return json({ ok: true, status: "pending_admin", message: "Solicitarea este deja trimisă. Așteaptă aprobarea VORTYX; nu trebuie să modifici bio-ul TikTok." });
       }
       if (existing?.status === "approved") {
-        return json({ ok: true, status: "approved", message: "Profilul este deja aprobat. Dacă nu mai ai PIN-ul de activare, cere resetarea accesului administratorului." });
+        return json({ ok: true, status: "approved", message: "Accesul este aprobat. Creează PIN-ul personal de 6–8 caractere sau introdu PIN-ul existent." });
       }
-      if (existing?.requested_at && Date.now() - Date.parse(existing.requested_at) < 60_000) {
-        return json({ ok: false, error: "Așteaptă un minut înainte de a solicita un cod nou." }, 429);
-      }
-      const code = "VORTYX-" + vxRandomToken(4).toUpperCase();
-      const pin = vxRandomToken(5).slice(0, 10).toUpperCase();
+      const now = new Date().toISOString();
       await supabaseRequest(env, "creator_ai_access?on_conflict=tiktok_username", {
         method: "POST",
         prefer: "resolution=merge-duplicates,return=representation",
         body: {
-          tiktok_username: username, creator_id: creator.id, status: "pending_verification",
-          verification_code: code, verification_code_hash: await vxSha256(code),
-          activation_secret_hash: await vxSha256(pin),
-          verification_expires_at: new Date(Date.now() + 7 * 86400000).toISOString(),
-          token_hash: null, token_expires_at: null, verified_at: null, approved_at: null,
-          approved_by: null, requested_at: new Date().toISOString(), updated_at: new Date().toISOString()
+          tiktok_username: username, creator_id: creator.id, status: "pending_admin",
+          verification_code: null, verification_code_hash: null, verification_expires_at: null,
+          activation_secret_hash: null, token_hash: null, token_expires_at: null,
+          verified_at: now, approved_at: null, approved_by: null,
+          requested_at: now, updated_at: now
         }
       });
-      return json({ ok: true, status: "pending_verification", username, verification_code: code, activation_pin: pin,
-        message: "Adaugă codul de verificare în bio-ul TikTok. Păstrează PIN-ul privat. După aceea apasă «Am adăugat codul»." });
-    }
-    if (path === "/api/creator-ai/submit") {
-      if (!existing || existing.status !== "pending_verification" ||
-          !existing.verification_expires_at || Date.parse(existing.verification_expires_at) <= Date.now()) {
-        return json({ ok: false, error: "Cererea sau codul a expirat. Solicită un cod nou." }, 410);
-      }
-      const suppliedHash = await vxSha256(String(body.code || "").trim().toUpperCase());
-      if (!existing.verification_code_hash || suppliedHash !== existing.verification_code_hash) {
-        return json({ ok: false, error: "Codul nu corespunde cererii." }, 401);
-      }
-      await supabaseRequest(env, "creator_ai_access?tiktok_username=eq." + encodeURIComponent(username), {
-        method: "PATCH", body: { status: "pending_admin", verified_at: new Date().toISOString(), updated_at: new Date().toISOString() }
-      });
-      return json({ ok: true, status: "pending_admin", message: "Cererea a ajuns la administrator pentru verificarea bio-ului TikTok." });
+      return json({ ok: true, status: "pending_admin", username, message: "Solicitarea a fost trimisă administratorului VORTYX. Nu trebuie să adaugi niciun cod în bio." }, 201);
     }
     if (path === "/api/creator-ai/activate") {
-      if (!existing || existing.status !== "approved") return json({ ok: false, error: "Accesul nu este încă aprobat de administrator." }, 403);
-      if (!existing.verification_expires_at || Date.parse(existing.verification_expires_at) <= Date.now()) {
-        return json({ ok: false, error: "PIN-ul a expirat. Cere administratorului resetarea accesului." }, 410);
-      }
-      const pinHash = await vxSha256(String(body.pin || "").trim().toUpperCase());
-      if (!existing.activation_secret_hash || pinHash !== existing.activation_secret_hash) {
-        return json({ ok: false, error: "PIN incorect." }, 401);
+      if (!existing || existing.status !== "approved") return json({ ok: false, error: "Accesul nu este încă aprobat de administratorul VORTYX." }, 403);
+      const pin = String(body.pin || "").trim().toUpperCase();
+      if (!/^[A-Z0-9]{6,8}$/.test(pin)) return json({ ok: false, error: "Alege un PIN personal de 6–8 caractere, folosind litere și/sau cifre." }, 400);
+      const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+      const rate = await vxCreatorPinRateState(env, username, ip);
+      if (!rate.ok) return json({ ok: false, error: "Prea multe încercări. Încearcă din nou peste 15 minute." }, 429);
+      let pinHash = existing.activation_secret_hash;
+      if (!pinHash) {
+        pinHash = await vxHashCreatorPin(pin);
+      } else {
+        const valid = await vxVerifyCreatorPin(pin, pinHash);
+        if (!valid) {
+          const failed = await vxCreatorPinRateState(env, username, ip, true);
+          return json({ ok: false, error: failed.count >= 5 ? "Prea multe încercări. Accesul este blocat 15 minute." : "PIN incorect. Verifică și încearcă din nou." }, failed.count >= 5 ? 429 : 401);
+        }
+        if (!String(pinHash).startsWith("pbkdf2$")) pinHash = await vxHashCreatorPin(pin);
       }
       const token = vxRandomToken(32);
+      const now = new Date().toISOString();
       await supabaseRequest(env, "creator_ai_access?tiktok_username=eq." + encodeURIComponent(username), {
-        method: "PATCH", body: { token_hash: await vxSha256(token), token_expires_at: new Date(Date.now() + 30 * 86400000).toISOString(), updated_at: new Date().toISOString() }
+        method: "PATCH",
+        body: {
+          activation_secret_hash: pinHash,
+          verification_expires_at: new Date(Date.now() + 365 * 86400000).toISOString(),
+          token_hash: await vxSha256(token),
+          token_expires_at: new Date(Date.now() + 30 * 86400000).toISOString(),
+          last_used_at: now,
+          updated_at: now
+        }
       });
-      return json({ ok: true, access_token: token, expires_in_days: 30, message: "Acces activ pentru 30 de zile. Codul din bio poate fi eliminat." });
+      await vxCreatorPinRateState(env, username, ip, false, true);
+      return json({ ok: true, access_token: token, expires_in_days: 30, message: "Acces activ. PIN-ul personal a fost salvat securizat; îl vei folosi la următoarea autentificare." });
     }
     return json({ ok: false, error: "Not found." }, 404);
   } catch (error) {
