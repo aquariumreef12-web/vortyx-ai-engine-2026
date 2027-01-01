@@ -4478,12 +4478,15 @@ async function vxCreatorAiAccessRoute(request, env, path) {
       const pin = String(body.pin || "").trim().toUpperCase();
       if (!/^[A-Z0-9]{6,8}$/.test(pin)) return json({ ok: false, error: "Alege un PIN personal de 6–8 caractere, folosind litere și/sau cifre." }, 400);
       const ip = request.headers.get("CF-Connecting-IP") || "unknown";
-      const rate = await vxCreatorPinRateState(env, username, ip);
-      if (!rate.ok) return json({ ok: false, error: "Prea multe încercări. Încearcă din nou peste 15 minute." }, 429);
       let pinHash = existing.activation_secret_hash;
-      if (!pinHash) {
+      const isFirstPinSetup = !pinHash;
+      if (isFirstPinSetup) {
+        // La prima activare nu există încă un PIN de ghicit.
+        // Nu depindem de KV/rate-limit până când creatorul își creează primul PIN.
         pinHash = await vxHashCreatorPin(pin);
       } else {
+        const rate = await vxCreatorPinRateState(env, username, ip);
+        if (!rate.ok) return json({ ok: false, error: "Prea multe încercări. Încearcă din nou peste 15 minute." }, 429);
         const valid = await vxVerifyCreatorPin(pin, pinHash);
         if (!valid) {
           const failed = await vxCreatorPinRateState(env, username, ip, true);
@@ -4504,7 +4507,10 @@ async function vxCreatorAiAccessRoute(request, env, path) {
           updated_at: now
         }
       });
-      await vxCreatorPinRateState(env, username, ip, false, true);
+      if (!isFirstPinSetup) {
+        try { await vxCreatorPinRateState(env, username, ip, false, true); }
+        catch (rateError) { console.error("Creator PIN rate-limit cleanup failed:", rateError.message); }
+      }
       return json({ ok: true, access_token: token, expires_in_days: 30, message: "Acces activ. PIN-ul personal a fost salvat securizat; îl vei folosi la următoarea autentificare." });
     }
     return json({ ok: false, error: "Not found." }, 404);
