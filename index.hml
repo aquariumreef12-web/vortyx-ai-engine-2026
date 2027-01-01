@@ -896,6 +896,30 @@ async function askGeminiVision(env, image, userText, extraContext = "") {
   return answer;
 }
 
+async function askGroq(env, messages) {
+  const key = String(env.GROQ_API_KEY || "").trim();
+  if (!key) throw new Error("GROQ_API_KEY nu este configurat.");
+  const model = String(env.GROQ_MODEL || "openai/gpt-oss-120b").trim();
+  const data = await fetchAIJson("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${key}`
+    },
+    body: JSON.stringify({
+      model,
+      messages,
+      temperature: 0.4,
+      max_completion_tokens: 1100,
+      reasoning_effort: "low",
+      reasoning_format: "hidden"
+    })
+  }, "Groq");
+  const answer = data?.choices?.[0]?.message?.content;
+  if (typeof answer !== "string" || !answer.trim()) throw new Error("Groq a returnat un răspuns gol.");
+  return answer.trim();
+}
+
 async function askOpenAI(env, messages) {
   const key = String(env.OPENAI_API_KEY || "").trim();
   if (!key) throw new Error("OPENAI_API_KEY nu este configurat.");
@@ -1011,11 +1035,16 @@ async function askAI(env, message, extraContext = "") {
     { role: "system", content: instructions },
     { role: "user", content: String(message).slice(0, 8000) }
   ];
+  // Textul VORTYX folosește un furnizor extern prioritar, separat de cota Workers AI
+  // rezervată generatorului foto FLUX. Cloudflare text fallback este opt-in explicit.
   const providers = [
+    ["Groq", () => askGroq(env, messages), Boolean(String(env.GROQ_API_KEY || "").trim())],
     ["Gemini", () => askGemini(env, messages), Boolean(String(env.GEMINI_API_KEY || "").trim())],
-    ["OpenAI", () => askOpenAI(env, messages), Boolean(String(env.OPENAI_API_KEY || "").trim())],
-    ["Cloudflare", () => askCloudflareAI(env, messages), Boolean(env.AI && typeof env.AI.run === "function")]
+    ["OpenAI", () => askOpenAI(env, messages), Boolean(String(env.OPENAI_API_KEY || "").trim())]
   ];
+  if (String(env.VORTYX_ALLOW_CLOUDFLARE_TEXT_FALLBACK || "").toLowerCase() === "true") {
+    providers.push(["Cloudflare", () => askCloudflareAI(env, messages), Boolean(env.AI && typeof env.AI.run === "function")]);
+  }
   const failures = [];
   for (const [provider, run, configured] of providers) {
     if (!configured) {
