@@ -3980,7 +3980,8 @@ async function vxBrandSpotsRoute(request, env, path) {
       const rows = await supabaseRequest(env, query);
       const selectedRows = await supabaseRequest(env,"brand_spot_asset_selections?select=asset_id&campaign_id=eq."+encodeURIComponent(campaignId)+"&creator_id=eq."+encodeURIComponent(creator.id));
       const selected = Array.isArray(selectedRows) ? selectedRows.map(x=>x.asset_id) : [];
-      return json({ ok: true, assets: Array.isArray(rows) ? rows : [], selected_asset_ids:selected });
+      const applications = await supabaseRequest(env,"brand_spot_applications?select=id,status&campaign_id=eq."+encodeURIComponent(campaignId)+"&creator_id=eq."+encodeURIComponent(creator.id)+"&status=in.(applied,selected,completed)&limit=1");
+      return json({ ok: true, assets: Array.isArray(rows) ? rows : [], selected_asset_ids:selected, can_select:Array.isArray(applications)&&applications.length>0 });
     }
     if (path === "/api/brand-spots/submit" && request.method === "POST") {
       const body = await readJson(request);
