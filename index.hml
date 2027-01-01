@@ -4337,9 +4337,18 @@ function vxRandomToken(bytes = 24) {
   return Array.from(data, b => b.toString(16).padStart(2, "0")).join("");
 }
 async function vxFindActiveCreator(env, username) {
-  const rows = await supabaseRequest(env,
-    "creators?select=id,tiktok_username,status,is_archived,import_metadata&limit=1000");
   const target = vxNormalizeTikTokUsername(username);
+  if (!target) return null;
+  // Caută direct username-ul, nu descărca întregul registru de creatori.
+  // Unele înregistrări istorice pot păstra @ în câmpul TikTok.
+  let rows = await supabaseRequest(env,
+    "creators?select=id,tiktok_username,status,is_archived,import_metadata&tiktok_username=ilike." +
+    encodeURIComponent(target) + "&limit=10");
+  if (!Array.isArray(rows) || !rows.length) {
+    rows = await supabaseRequest(env,
+      "creators?select=id,tiktok_username,status,is_archived,import_metadata&tiktok_username=ilike.%40" +
+      encodeURIComponent(target) + "&limit=10");
+  }
   return (Array.isArray(rows) ? rows : []).find(row => {
     if (row.is_archived === true) return false;
     const backstageStatus = String(row.import_metadata?.backstage_status || "").trim().toLowerCase();
