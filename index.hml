@@ -3925,8 +3925,10 @@ async function vxBrandSpotsClick(request, env) {
     await supabaseRequest(env, "brand_spot_tracking?id=eq." + encodeURIComponent(row.id), {
       method: "PATCH", body: { clicks: Number(row.clicks || 0) + 1, updated_at: new Date().toISOString() }
     });
-    const campaigns = await supabaseRequest(env,"brand_partnership_campaigns?select=tracking_destination_url,title&id=eq."+encodeURIComponent(row.campaign_id)+"&limit=1");
-    const configured = Array.isArray(campaigns) && campaigns[0] && /^https:\/\//i.test(String(campaigns[0].tracking_destination_url||"")) ? String(campaigns[0].tracking_destination_url) : "https://www.tiktok.com/t/ZSqTWLUsm/";
+    const campaigns = await supabaseRequest(env,"brand_partnership_campaigns?select=tracking_destination_url,title,internal_campaign&id=eq."+encodeURIComponent(row.campaign_id)+"&limit=1");
+    const campaign = Array.isArray(campaigns) ? campaigns[0] : null;
+    const fallback = campaign && campaign.internal_campaign === true ? "https://www.tiktok.com/t/ZSqTWLUsm/" : "https://aquariumreef12-web.github.io/vortyx-international1/creator-campaigns.html?id="+encodeURIComponent(row.campaign_id);
+    const configured = campaign && /^https:\/\//i.test(String(campaign.tracking_destination_url||"")) ? String(campaign.tracking_destination_url) : fallback;
     const target = new URL(configured);
     target.searchParams.set("utm_source","vortyx");
     target.searchParams.set("utm_medium","creator");
