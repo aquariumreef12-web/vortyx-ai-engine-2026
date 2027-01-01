@@ -3942,7 +3942,7 @@ async function vxBrandSpotsRoute(request, env, path) {
     if (!creator) return json({ ok: false, error: "Creatorul nu mai este activ în VORTYX." }, 403);
     if (path === "/api/brand-spots/campaigns" && request.method === "GET") {
       const rows = await supabaseRequest(env,
-        "brand_partnership_campaigns?select=id,company_name,title,country_code,campaign_type,budget,currency,starts_at,ends_at,application_deadline,public_brief,requirements,max_creators,prize_pool_amount,prize_structure,scoring_rules,campaign_goal,promo_pack_enabled,contract_signed,status,public_listing&or=(contract_signed.eq.true,and(internal_campaign.eq.true,funding_confirmed.eq.true))&public_listing=eq.true&eligible_received_amount=gt.0&status=eq.active&order=starts_at.asc&limit=100");
+        "brand_partnership_campaigns?select=id,company_name,title,country_code,campaign_type,budget,currency,starts_at,ends_at,application_deadline,public_brief,requirements,max_creators,prize_pool_amount,prize_structure,scoring_rules,campaign_goal,promo_pack_enabled,contract_signed,status,public_listing&or=(and(contract_signed.eq.true,eligible_received_amount.gt.0),and(internal_campaign.eq.true,funding_confirmed.eq.true))&public_listing=eq.true&status=eq.active&order=starts_at.asc&limit=100");
       return json({ ok: true, campaigns: Array.isArray(rows) ? rows : [], username });
     }
     if (path === "/api/brand-spots/me" && request.method === "GET") {
@@ -3954,7 +3954,9 @@ async function vxBrandSpotsRoute(request, env, path) {
       if (campaignIds.length) campaigns = await supabaseRequest(env,
         "brand_partnership_campaigns?select=id,title,company_name,currency,starts_at,ends_at,status,prize_pool_amount,prize_structure&id=in.(" + campaignIds.join(",") + ")");
       const map = new Map((Array.isArray(campaigns) ? campaigns : []).map(x => [x.id, x]));
-      return json({ ok: true, applications: apps.map(x => ({ ...x, campaign: map.get(x.campaign_id) || null })) });
+      const rewards = campaignIds.length ? await supabaseRequest(env,"brand_spot_earnings?select=id,campaign_id,amount,currency,reward_type,reward_title,reward_description,reward_value,reward_status,status,paid_at&creator_id=eq."+encodeURIComponent(creator.id)+"&campaign_id=in.("+campaignIds.join(",")+")") : [];
+      const rewardMap = new Map((Array.isArray(rewards)?rewards:[]).map(x=>[x.campaign_id,x]));
+      return json({ ok: true, applications: apps.map(x => ({ ...x, campaign: map.get(x.campaign_id) || null, reward: rewardMap.get(x.campaign_id) || null })) });
     }
 
     if (path === "/api/brand-spots/assets/select" && request.method === "POST") {
@@ -3995,7 +3997,7 @@ async function vxBrandSpotsRoute(request, env, path) {
     }
     if (path === "/api/brand-spots/earnings" && request.method === "GET") {
       const rows = await supabaseRequest(env,
-        "brand_spot_earnings?select=id,campaign_id,tiktok_username,allocation_points,amount,currency,status,created_at,approved_at,paid_at&creator_id=eq." + encodeURIComponent(creator.id) + "&order=created_at.desc&limit=100");
+        "brand_spot_earnings?select=id,campaign_id,tiktok_username,allocation_points,amount,currency,reward_type,reward_title,reward_description,reward_value,reward_status,status,created_at,approved_at,paid_at&creator_id=eq." + encodeURIComponent(creator.id) + "&order=created_at.desc&limit=100");
       return json({ ok: true, earnings: Array.isArray(rows) ? rows : [] });
     }
     if (path === "/api/brand-spots/apply" && request.method === "POST") {
@@ -4004,9 +4006,9 @@ async function vxBrandSpotsRoute(request, env, path) {
       const campaignId = String(body.campaign_id || "");
       if (!/^[0-9a-f-]{36}$/i.test(campaignId)) return json({ ok: false, error: "Campanie invalidă." }, 400);
       const campaigns = await supabaseRequest(env,
-        "brand_partnership_campaigns?select=id,title,public_brief,requirements,prize_pool_amount,prize_structure,status,public_listing,contract_signed,eligible_received_amount,max_creators,application_deadline&id=eq." + encodeURIComponent(campaignId) + "&limit=1");
+        "brand_partnership_campaigns?select=id,title,public_brief,requirements,prize_pool_amount,prize_structure,status,public_listing,contract_signed,internal_campaign,funding_confirmed,eligible_received_amount,max_creators,application_deadline&id=eq." + encodeURIComponent(campaignId) + "&limit=1");
       const campaign = Array.isArray(campaigns) ? campaigns[0] : null;
-      if (!campaign || campaign.status !== "active" || campaign.public_listing !== true || !(campaign.contract_signed === true || (campaign.internal_campaign === true && campaign.funding_confirmed === true)) || Number(campaign.eligible_received_amount || 0) <= 0 || Number(campaign.prize_pool_amount || 0) <= 0) return json({ ok: false, error: "Această campanie nu acceptă înscrieri." }, 404);
+      if (!campaign || campaign.status !== "active" || campaign.public_listing !== true || !((campaign.contract_signed === true && Number(campaign.eligible_received_amount || 0) > 0) || (campaign.internal_campaign === true && campaign.funding_confirmed === true)) || Number(campaign.prize_pool_amount || 0) <= 0) return json({ ok: false, error: "Această campanie nu acceptă înscrieri." }, 404);
       if (campaign.application_deadline && campaign.application_deadline < new Date().toISOString().slice(0,10)) return json({ ok: false, error: "Perioada de înscriere s-a încheiat." }, 409);
       if (campaign.max_creators) {
         const current = await supabaseRequest(env,
@@ -4057,7 +4059,7 @@ async function ensureBrandSpotsTopic(env) {
 async function publishPendingBrandSpots(env) {
   if (!env.VORTYX_BOT_STATE || !env.VORTYX_GROUP_ID || !getTelegramToken(env)) return { skipped: true, reason: "Telegram group, bot token or KV is not configured." };
   const rows = await supabaseRequest(env,
-    "brand_partnership_campaigns?select=id,title,company_name,country_code,campaign_type,budget,currency,starts_at,ends_at,application_deadline,public_brief,requirements,max_creators,prize_pool_amount,prize_structure,status,public_listing,contract_signed,internal_campaign,funding_confirmed,telegram_published_at&status=eq.active&public_listing=eq.true&or=(contract_signed.eq.true,and(internal_campaign.eq.true,funding_confirmed.eq.true))&eligible_received_amount=gt.0&telegram_published_at=is.null&limit=20");
+    "brand_partnership_campaigns?select=id,title,company_name,country_code,campaign_type,budget,currency,starts_at,ends_at,application_deadline,public_brief,requirements,max_creators,prize_pool_amount,prize_structure,status,public_listing,contract_signed,internal_campaign,funding_confirmed,telegram_published_at&status=eq.active&public_listing=eq.true&or=(and(contract_signed.eq.true,eligible_received_amount.gt.0),and(internal_campaign.eq.true,funding_confirmed.eq.true))&telegram_published_at=is.null&limit=20");
   const campaigns = Array.isArray(rows) ? rows : [];
   if (!campaigns.length) return { published: 0 };
   const threadId = await ensureBrandSpotsTopic(env);
@@ -4075,7 +4077,7 @@ async function publishPendingBrandSpots(env) {
         "<b>Campanie:</b> " + escapeTelegramHtml(campaign.title || "Campanie de promovare"),
         
         "<b>Fond de premiere:</b> " + escapeTelegramHtml(String(campaign.prize_pool_amount || 0) + " " + String(campaign.currency || "EUR")),
-        ...((Array.isArray(campaign.prize_structure) ? campaign.prize_structure : []).map((p, i) => "<b>Locul " + escapeTelegramHtml(p.place || (i+1)) + ":</b> " + escapeTelegramHtml(String(p.amount || 0) + " " + String(campaign.currency || "EUR")))),
+        ...((Array.isArray(campaign.prize_structure) ? campaign.prize_structure : []).map((p, i) => "<b>Locul " + escapeTelegramHtml(p.place || (i+1)) + ":</b> " + escapeTelegramHtml(String(p.title || (p.type === "cash" ? "Premiu în bani" : "Premiu")) + " · " + String(p.type === "cash" ? (p.amount || 0) : (p.value || p.amount || 0)) + " " + String(campaign.currency || "EUR")))),
         "<b>Perioadă:</b> " + escapeTelegramHtml([campaign.starts_at || "De stabilit", campaign.ends_at || ""].filter(Boolean).join(" – ")),
         "<b>Înscrieri până la:</b> " + escapeTelegramHtml(campaign.application_deadline || "Conform paginii campaniei"),
         "<b>Locuri:</b> " + escapeTelegramHtml(campaign.max_creators || "Fără limită fixă"),
