@@ -4102,14 +4102,40 @@ async function ensureBrandSpotsTopic(env) {
 
 async function cleanupDeletedBrandSpotPublications(env) {
   const rows = await supabaseRequest(env,
-    "brand_partnership_campaigns?select=id,telegram_message_id,telegram_chat_id&status=eq.deleted&limit=100");
+    "brand_partnership_campaigns?select=id,title,company_name,status,telegram_message_id,telegram_chat_id,telegram_thread_id&status=in.(deleted,cancelled)&limit=100");
   const campaigns = Array.isArray(rows) ? rows : [];
   const results = [];
   for (const campaign of campaigns) {
+    const status = String(campaign.status || "").toLowerCase();
+    const isDeleted = status === "deleted";
+    const noticeKey = "brand-spot-status-notice:" + campaign.id + ":" + status;
     try {
       const chatId = campaign.telegram_chat_id || env.VORTYX_GROUP_ID;
-      if (campaign.telegram_message_id && chatId) {
-        await deleteTelegramMessageIdempotent(env, chatId, campaign.telegram_message_id);
+      const threadId = Number(campaign.telegram_thread_id || VORTYX_BRAND_SPOTS_THREAD_ID);
+      const title = String(campaign.title || "Campanie VORTYX").slice(0, 180);
+      const brand = String(campaign.company_name || "Partener VORTYX").slice(0, 120);
+      const notice = isDeleted
+        ? "🗑 <b>VORTYX BRAND SPOT · CAMPANIE ȘTEARSĂ</b>\n\n<b>Brand:</b> " + escapeTelegramHtml(brand) + "\n<b>Campanie:</b> " + escapeTelegramHtml(title) + "\n\nAceastă campanie a fost retrasă din platforma VORTYX. Înscrierile și istoricul rămân păstrate intern.\n\n💜 VORTYX AGENCY"
+        : "❌ <b>VORTYX BRAND SPOT · CAMPANIE ANULATĂ</b>\n\n<b>Brand:</b> " + escapeTelegramHtml(brand) + "\n<b>Campanie:</b> " + escapeTelegramHtml(title) + "\n\nCampania a fost anulată de VORTYX. Nu se mai acceptă înscrieri sau participări noi. Pentru clarificări, contactați echipa VORTYX.\n\n💜 VORTYX AGENCY";
+      if (chatId && !(await env.VORTYX_BOT_STATE.get(noticeKey))) {
+        if (isDeleted) {
+          if (campaign.telegram_message_id) await deleteTelegramMessageIdempotent(env, chatId, campaign.telegram_message_id);
+        } else if (campaign.telegram_message_id) {
+          try {
+            await editVortyxTopicMessage(env, chatId, campaign.telegram_message_id,
+              "❌ CAMPANIE ANULATĂ\n\n" + title + "\n\nAceastă campanie a fost anulată de VORTYX. Nu se mai acceptă înscrieri.\n\n💜 VORTYX AGENCY");
+          } catch (editError) {
+            console.warn("Brand Spot cancellation edit failed; a separate notice will be sent:", campaign.id, editError.message);
+          }
+        }
+        await telegramApi(env, "sendMessage", {
+          chat_id: chatId,
+          message_thread_id: threadId,
+          text: notice,
+          parse_mode: "HTML",
+          disable_web_page_preview: true
+        });
+        await env.VORTYX_BOT_STATE.put(noticeKey, "sent", { expirationTtl: 60 * 60 * 24 * 365 });
       }
       const assets = await supabaseRequest(env,
         "brand_spot_assets?select=id&campaign_id=eq." + encodeURIComponent(campaign.id) + "&limit=100");
@@ -4117,17 +4143,19 @@ async function cleanupDeletedBrandSpotPublications(env) {
         const key = "brand-spot-asset-published:" + asset.id;
         const saved = await env.VORTYX_BOT_STATE.get(key);
         const match = String(saved || "").match(/^sent:(\d+)$/);
-        if (match) await deleteTelegramMessageIdempotent(env, chatId, match[1]);
-        await env.VORTYX_BOT_STATE.delete(key);
+        if (match && isDeleted) await deleteTelegramMessageIdempotent(env, chatId, match[1]);
+        if (isDeleted) await env.VORTYX_BOT_STATE.delete(key);
       }
-      await supabaseRequest(env, "brand_partnership_campaigns?id=eq." + encodeURIComponent(campaign.id), {
-        method: "PATCH",
-        body: { telegram_message_id: null, telegram_chat_id: null, telegram_thread_id: null, telegram_published_at: null, updated_at: new Date().toISOString() }
-      });
-      results.push({ campaign_id: campaign.id, deleted: true });
+      if (isDeleted) {
+        await supabaseRequest(env, "brand_partnership_campaigns?id=eq." + encodeURIComponent(campaign.id), {
+          method: "PATCH",
+          body: { telegram_message_id: null, telegram_chat_id: null, telegram_thread_id: null, telegram_published_at: null, updated_at: new Date().toISOString() }
+        });
+      }
+      results.push({ campaign_id: campaign.id, status, notified: Boolean(chatId), deleted: isDeleted });
     } catch (error) {
-      console.error("Deleted Brand Spot cleanup failed:", campaign.id, error.message);
-      results.push({ campaign_id: campaign.id, deleted: false, error: String(error?.message || error).slice(0, 250) });
+      console.error("Brand Spot status notification failed:", campaign.id, error.message);
+      results.push({ campaign_id: campaign.id, status, notified: false, error: String(error?.message || error).slice(0, 250) });
     }
   }
   return { processed: results.length, results };
