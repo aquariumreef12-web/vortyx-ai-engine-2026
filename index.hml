@@ -4089,6 +4089,7 @@ async function publishPendingBrandSpots(env) {
         "<b>Perioadă:</b> " + escapeTelegramHtml([campaign.starts_at || "De stabilit", campaign.ends_at || ""].filter(Boolean).join(" – ")),
         "<b>Înscrieri până la:</b> " + escapeTelegramHtml(campaign.application_deadline || "Conform paginii campaniei"),
         "<b>Locuri:</b> " + escapeTelegramHtml(campaign.max_creators || "Fără limită fixă"),
+        "<b>Punctaj:</b> Activitate 25p · Livrabile 35p · Rezultate 40p",
         "",
         escapeTelegramHtml(campaign.public_brief || "Consultă descrierea și cerințele complete pe pagina campaniei."),
         "",
