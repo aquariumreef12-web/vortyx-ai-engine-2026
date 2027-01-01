@@ -2329,7 +2329,7 @@ async function handleTelegram(request, env) {
         env,
         chatId,
         imageUrl,
-        `📰 <b>VORTYX NEWS</b>\n📅 ${escapeTelegramHtml(publishedDate)} · ${escapeTelegramHtml(sourceHost)}`,
+        `📰 <b>VORTYX NEWS</b>\n📅 ${escapeTelegramHtml(publishedDate)} · ${escapeTelegramHtml(sourceHost)}${articleImageAttribution(article)}`,
         article.link
       );
       await sendVortyxLongText(env, chatId, `${editorial}\n\n🔗 Sursa originală: ${article.link}`);
@@ -3632,7 +3632,7 @@ async function publishScheduledNews(env, dateKey, slot) {
     env,
     channelId,
     image,
-    `📰 <b>VORTYX NEWS</b>\n📅 ${escapeTelegramHtml(publishedDate)} · ${escapeTelegramHtml(sourceHost)}`,
+    `📰 <b>VORTYX NEWS</b>\n📅 ${escapeTelegramHtml(publishedDate)} · ${escapeTelegramHtml(sourceHost)}${articleImageAttribution(article)}`,
     article.link
   );
   await sendVortyxLongText(env, channelId, `${postHeader}\n\n${editorial}\n\n🔗 Sursa originală: ${article.link}`);
