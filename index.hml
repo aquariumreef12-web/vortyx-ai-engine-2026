@@ -3922,7 +3922,7 @@ async function vxBrandSpotsRoute(request, env, path) {
     if (!creator) return json({ ok: false, error: "Creatorul nu mai este activ în VORTYX." }, 403);
     if (path === "/api/brand-spots/campaigns" && request.method === "GET") {
       const rows = await supabaseRequest(env,
-        "brand_partnership_campaigns?select=id,company_name,title,country_code,campaign_type,budget,currency,starts_at,ends_at,application_deadline,public_brief,requirements,max_creators,creator_share_percent,eligible_received_amount,status,public_listing&public_listing=eq.true&eligible_received_amount=gt.0&status=eq.active&order=starts_at.asc&limit=100");
+        "brand_partnership_campaigns?select=id,company_name,title,country_code,campaign_type,budget,currency,starts_at,ends_at,application_deadline,public_brief,requirements,max_creators,creator_share_percent,eligible_received_amount,contract_signed,status,public_listing&contract_signed=eq.true&public_listing=eq.true&eligible_received_amount=gt.0&status=eq.active&order=starts_at.asc&limit=100");
       return json({ ok: true, campaigns: Array.isArray(rows) ? rows : [], username });
     }
     if (path === "/api/brand-spots/me" && request.method === "GET") {
@@ -3947,9 +3947,9 @@ async function vxBrandSpotsRoute(request, env, path) {
       const campaignId = String(body.campaign_id || "");
       if (!/^[0-9a-f-]{36}$/i.test(campaignId)) return json({ ok: false, error: "Campanie invalidă." }, 400);
       const campaigns = await supabaseRequest(env,
-        "brand_partnership_campaigns?select=id,title,public_brief,requirements,creator_share_percent,status,public_listing,eligible_received_amount,max_creators,application_deadline&id=eq." + encodeURIComponent(campaignId) + "&limit=1");
+        "brand_partnership_campaigns?select=id,title,public_brief,requirements,creator_share_percent,status,public_listing,contract_signed,eligible_received_amount,max_creators,application_deadline&id=eq." + encodeURIComponent(campaignId) + "&limit=1");
       const campaign = Array.isArray(campaigns) ? campaigns[0] : null;
-      if (!campaign || campaign.status !== "active" || campaign.public_listing !== true || Number(campaign.eligible_received_amount || 0) <= 0) return json({ ok: false, error: "Această campanie nu acceptă înscrieri." }, 404);
+      if (!campaign || campaign.status !== "active" || campaign.public_listing !== true || campaign.contract_signed !== true || Number(campaign.eligible_received_amount || 0) <= 0) return json({ ok: false, error: "Această campanie nu acceptă înscrieri." }, 404);
       if (campaign.application_deadline && campaign.application_deadline < new Date().toISOString().slice(0,10)) return json({ ok: false, error: "Perioada de înscriere s-a încheiat." }, 409);
       if (campaign.max_creators) {
         const current = await supabaseRequest(env,
@@ -3998,7 +3998,7 @@ async function ensureBrandSpotsTopic(env) {
 async function publishPendingBrandSpots(env) {
   if (!env.VORTYX_BOT_STATE || !env.VORTYX_GROUP_ID || !getTelegramToken(env)) return { skipped: true, reason: "Telegram group, bot token or KV is not configured." };
   const rows = await supabaseRequest(env,
-    "brand_partnership_campaigns?select=id,title,company_name,country_code,campaign_type,budget,currency,starts_at,ends_at,application_deadline,public_brief,requirements,max_creators,creator_share_percent,status,public_listing,telegram_published_at&status=eq.active&public_listing=eq.true&eligible_received_amount=gt.0&telegram_published_at=is.null&limit=20");
+    "brand_partnership_campaigns?select=id,title,company_name,country_code,campaign_type,budget,currency,starts_at,ends_at,application_deadline,public_brief,requirements,max_creators,creator_share_percent,status,public_listing,telegram_published_at&status=eq.active&public_listing=eq.true&contract_signed=eq.true&eligible_received_amount=gt.0&telegram_published_at=is.null&limit=20");
   const campaigns = Array.isArray(rows) ? rows : [];
   if (!campaigns.length) return { published: 0 };
   const threadId = await ensureBrandSpotsTopic(env);
