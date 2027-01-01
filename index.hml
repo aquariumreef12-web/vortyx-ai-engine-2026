@@ -1063,8 +1063,8 @@ async function askAI(env, message, extraContext = "") {
   console.error("All VORTYX AI providers failed:", JSON.stringify(failures));
   const quotaExhausted = failures.some(item => /4006|cota zilnică|daily free allocation|neurons/i.test(item.error));
   const finalError = new Error(quotaExhausted
-    ? "Gemini și OpenAI nu au fost disponibile, iar cota zilnică Cloudflare Workers AI este epuizată (4006)."
-    : "Gemini, OpenAI și Cloudflare Workers AI nu sunt disponibile. Verifică secretele API și binding-ul AI.");
+    ? "Furnizorii externi AI nu au fost disponibili, iar cota Cloudflare Workers AI este epuizată (4006)."
+    : "Groq, Gemini și OpenAI nu sunt disponibile. Verifică secretele API ale furnizorilor externi.");
   finalError.code = quotaExhausted ? "VORTYX_AI_QUOTA_EXHAUSTED" : "VORTYX_AI_UNAVAILABLE";
   finalError.quotaExhausted = quotaExhausted;
   throw finalError;
