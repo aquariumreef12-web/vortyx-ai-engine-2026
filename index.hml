@@ -3728,6 +3728,20 @@ async function editVortyxTopicMessage(env, chatId, messageId, text) {
   });
 }
 
+async function deleteTelegramMessageIdempotent(env, chatId, messageId) {
+  if (!messageId) return { deleted: false, alreadyMissing: true };
+  try {
+    await telegramApi(env, "deleteMessage", { chat_id: chatId, message_id: Number(messageId) });
+    return { deleted: true };
+  } catch (error) {
+    const description = String(error?.message || "").toLowerCase();
+    if (/message to delete not found|message_id_invalid|message identifier is not specified/.test(description)) {
+      return { deleted: false, alreadyMissing: true };
+    }
+    throw error;
+  }
+}
+
 async function syncVortyxCampaignModule(env, moduleKey, chatId) {
   const topicId = moduleKey === "competitions" ? 855 : 858;
   const modules = await supabaseRequest(env,
@@ -3746,18 +3760,34 @@ async function syncVortyxCampaignModule(env, moduleKey, chatId) {
     const eventKey = moduleKey + ":" + rawId;
     activeKeys.add(eventKey);
     const statusText = String(item?.status || "").toLowerCase();
-    const cancelled = removed || /anulat|cancelled|canceled|cancelat|retras/.test(statusText);
+    const deleted = removed || item?._vortyxDeleted === true || statusText === "șters" || statusText === "deleted";
+    const cancelled = !deleted && /anulat|cancelled|canceled|cancelat|retras/.test(statusText);
     let text = vortyxCampaignText(item, moduleKey, cancelled, removed);
     let row = byId.get(eventKey);
     const existedBefore = Boolean(row);
 
-    if (!row && cancelled) { results.skipped++; return; }
-    if (row && row.content_hash === text && row.status === (cancelled ? "cancelled" : "published")) {
+    if (!row && (cancelled || deleted)) { results.skipped++; return; }
+    if (row && ((row.status === "deleted" && deleted) || (row.content_hash === text && row.status === (cancelled ? "cancelled" : "published")))) {
       results.skipped++;
       return;
     }
 
     try {
+      if (deleted) {
+        if (row?.message_id) await deleteTelegramMessageIdempotent(env, chatId, row.message_id);
+        await supabaseRequest(env,
+          "vortyx_campaign_publications?event_id=eq." + encodeURIComponent(eventKey), {
+            method: "PATCH",
+            body: {
+              status: "deleted",
+              last_synced_at: new Date().toISOString(),
+              last_error: null,
+              updated_at: new Date().toISOString()
+            }
+          });
+        results.deleted = (results.deleted || 0) + 1;
+        return;
+      }
       if (!row) {
         const created = await supabaseRequest(env, "vortyx_campaign_publications?on_conflict=event_id", {
           method: "POST",
@@ -3821,7 +3851,7 @@ async function syncVortyxCampaignModule(env, moduleKey, chatId) {
   for (const item of payload) await syncOne(item, false);
   for (const row of publications || []) {
     if (activeKeys.has(String(row.event_id))) continue;
-    if (row.status === "cancelled" || !row.message_id) continue;
+    if (row.status === "cancelled" || row.status === "deleted" || !row.message_id) continue;
     const rawId = String(row.event_id).slice(moduleKey.length + 1);
     const previousText = String(row.content_hash || "");
     const previousTitle = previousText.match(/🏆\s*(.+)/)?.[1]?.trim() || "Activitate VORTYX";
@@ -4070,8 +4100,42 @@ async function ensureBrandSpotsTopic(env) {
   return threadId;
 }
 
+async function cleanupDeletedBrandSpotPublications(env) {
+  const rows = await supabaseRequest(env,
+    "brand_partnership_campaigns?select=id,telegram_message_id,telegram_chat_id&status=eq.deleted&limit=100");
+  const campaigns = Array.isArray(rows) ? rows : [];
+  const results = [];
+  for (const campaign of campaigns) {
+    try {
+      const chatId = campaign.telegram_chat_id || env.VORTYX_GROUP_ID;
+      if (campaign.telegram_message_id && chatId) {
+        await deleteTelegramMessageIdempotent(env, chatId, campaign.telegram_message_id);
+      }
+      const assets = await supabaseRequest(env,
+        "brand_spot_assets?select=id&campaign_id=eq." + encodeURIComponent(campaign.id) + "&limit=100");
+      for (const asset of (Array.isArray(assets) ? assets : [])) {
+        const key = "brand-spot-asset-published:" + asset.id;
+        const saved = await env.VORTYX_BOT_STATE.get(key);
+        const match = String(saved || "").match(/^sent:(\d+)$/);
+        if (match) await deleteTelegramMessageIdempotent(env, chatId, match[1]);
+        await env.VORTYX_BOT_STATE.delete(key);
+      }
+      await supabaseRequest(env, "brand_partnership_campaigns?id=eq." + encodeURIComponent(campaign.id), {
+        method: "PATCH",
+        body: { telegram_message_id: null, telegram_chat_id: null, telegram_thread_id: null, telegram_published_at: null, updated_at: new Date().toISOString() }
+      });
+      results.push({ campaign_id: campaign.id, deleted: true });
+    } catch (error) {
+      console.error("Deleted Brand Spot cleanup failed:", campaign.id, error.message);
+      results.push({ campaign_id: campaign.id, deleted: false, error: String(error?.message || error).slice(0, 250) });
+    }
+  }
+  return { processed: results.length, results };
+}
+
 async function publishPendingBrandSpots(env) {
   if (!env.VORTYX_BOT_STATE || !env.VORTYX_GROUP_ID || !getTelegramToken(env)) return { skipped: true, reason: "Telegram group, bot token or KV is not configured." };
+  const cleanup = await cleanupDeletedBrandSpotPublications(env);
   const rows = await supabaseRequest(env,
     "brand_partnership_campaigns?select=id,title,company_name,country_code,campaign_type,budget,currency,starts_at,ends_at,application_deadline,public_brief,requirements,max_creators,prize_pool_amount,prize_structure,status,public_listing,contract_signed,internal_campaign,funding_confirmed,telegram_published_at&status=eq.active&public_listing=eq.true&or=(and(contract_signed.eq.true,eligible_received_amount.gt.0),and(internal_campaign.eq.true,funding_confirmed.eq.true))&telegram_published_at=is.null&limit=20");
   const campaigns = Array.isArray(rows) ? rows : [];
