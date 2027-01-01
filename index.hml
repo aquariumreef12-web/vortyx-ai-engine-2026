@@ -3977,12 +3977,13 @@ async function vxBrandSpotsRoute(request, env, path) {
     }
     if (path === "/api/brand-spots/assets" && request.method === "GET") {
       const campaignId = String(new URL(request.url).searchParams.get("campaign_id") || "");
-      if (!/^[0-9a-f-]{36}$/i.test(campaignId)) return json({ok:false,error:"ID de campanie invalid."},400);
-      let query = "brand_spot_assets?select=id,campaign_id,title,asset_type,platform,asset_url,editable_url,caption,instructions,sort_order&is_published=eq.true&or=(campaign_id.is.null,campaign_id.eq." + encodeURIComponent(campaignId) + ")&order=sort_order.asc&limit=100";
+      if (campaignId && !/^[0-9a-f-]{36}$/i.test(campaignId)) return json({ok:false,error:"ID de campanie invalid."},400);
+      let query = "brand_spot_assets?select=id,campaign_id,title,asset_type,platform,asset_url,editable_url,caption,instructions,sort_order&is_published=eq.true&order=sort_order.asc&limit=100";
+      query += campaignId ? "&or=(campaign_id.is.null,campaign_id.eq." + encodeURIComponent(campaignId) + ")" : "&campaign_id=is.null";
       const rows = await supabaseRequest(env, query);
-      const selectedRows = await supabaseRequest(env,"brand_spot_asset_selections?select=asset_id&campaign_id=eq."+encodeURIComponent(campaignId)+"&creator_id=eq."+encodeURIComponent(creator.id));
+      const selectedRows = campaignId ? await supabaseRequest(env,"brand_spot_asset_selections?select=asset_id&campaign_id=eq."+encodeURIComponent(campaignId)+"&creator_id=eq."+encodeURIComponent(creator.id)) : [];
       const selected = Array.isArray(selectedRows) ? selectedRows.map(x=>x.asset_id) : [];
-      const applications = await supabaseRequest(env,"brand_spot_applications?select=id,status&campaign_id=eq."+encodeURIComponent(campaignId)+"&creator_id=eq."+encodeURIComponent(creator.id)+"&status=in.(applied,selected,completed)&limit=1");
+      const applications = campaignId ? await supabaseRequest(env,"brand_spot_applications?select=id,status&campaign_id=eq."+encodeURIComponent(campaignId)+"&creator_id=eq."+encodeURIComponent(creator.id)+"&status=in.(applied,selected,completed)&limit=1") : [];
       return json({ ok: true, assets: Array.isArray(rows) ? rows : [], selected_asset_ids:selected, can_select:Array.isArray(applications)&&applications.length>0 });
     }
     if (path === "/api/brand-spots/submit" && request.method === "POST") {
