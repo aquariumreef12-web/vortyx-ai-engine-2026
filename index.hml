@@ -4120,6 +4120,85 @@ async function publishPendingBrandSpots(env) {
   return { published: results.length, results };
 }
 
+async function publishPendingBrandSpotAssets(env) {
+  if (!env.VORTYX_BOT_STATE || !env.VORTYX_GROUP_ID || !getTelegramToken(env)) return { skipped: true, reason: "Telegram group, bot token or KV is not configured." };
+  const threadId = await ensureBrandSpotsTopic(env);
+  const campaigns = await supabaseRequest(env,
+    "brand_partnership_campaigns?select=id,title,telegram_published_at,status,public_listing&status=eq.active&public_listing=eq.true&telegram_published_at=not.is.null&limit=50");
+  const eligible = Array.isArray(campaigns) ? campaigns : [];
+  const results = [];
+  for (const campaign of eligible) {
+    const assets = await supabaseRequest(env,
+      "brand_spot_assets?select=id,campaign_id,title,asset_type,platform,asset_url,editable_url,caption,instructions,is_published,created_at&campaign_id=eq." + encodeURIComponent(campaign.id) + "&is_published=eq.true&order=sort_order.asc&limit=50");
+    for (const asset of (Array.isArray(assets) ? assets : [])) {
+      const key = "brand-spot-asset-published:" + asset.id;
+      const previous = await env.VORTYX_BOT_STATE.get(key);
+      if (previous && (!String(previous).startsWith("sending:") || Date.now() - Number(String(previous).slice(8)) < 15 * 60 * 1000)) continue;
+      await env.VORTYX_BOT_STATE.put(key, "sending:" + Date.now(), { expirationTtl: 60 * 60 });
+      try {
+        const title = escapeTelegramHtml(asset.title || "Material promoțional");
+        const caption = [
+          "📦 <b>VORTYX BRAND SPOT · MATERIAL PROMOȚIONAL</b>",
+          "<b>Campanie:</b> " + escapeTelegramHtml(campaign.title || "Campanie VORTYX"),
+          "<b>Material:</b> " + title,
+          asset.platform && asset.platform !== "all" ? "<b>Platformă:</b> " + escapeTelegramHtml(asset.platform) : "",
+          asset.caption ? "<b>Text recomandat:</b> " + escapeTelegramHtml(asset.caption) : "",
+          asset.instructions ? "<b>Instrucțiuni:</b> " + escapeTelegramHtml(asset.instructions) : "",
+          asset.editable_url ? "<b>Link editare:</b> " + escapeTelegramHtml(asset.editable_url) : ""
+        ].filter(Boolean).join("\n").slice(0, 1000);
+        const kind = String(asset.asset_type || "").toLowerCase();
+        let sent;
+        if (["caption", "script", "template"].includes(kind)) {
+          sent = await telegramApi(env, "sendMessage", {
+            chat_id: String(env.VORTYX_GROUP_ID), message_thread_id: threadId,
+            text: caption + "\n\n<a href=\"" + String(asset.asset_url) + "\">Deschide materialul</a>",
+            parse_mode: "HTML", disable_web_page_preview: false
+          });
+        } else {
+          const source = String(asset.asset_url || "");
+          if (!/^https:\/\//i.test(source)) throw new Error("Materialul nu are un link HTTPS valid.");
+          const response = await fetch(source, { redirect: "follow" });
+          if (!response.ok) throw new Error("Descărcarea materialului a eșuat: HTTP " + response.status);
+          const contentType = (response.headers.get("content-type") || "application/octet-stream").split(";")[0].trim().toLowerCase();
+          const buffer = await response.arrayBuffer();
+          if (!buffer.byteLength || buffer.byteLength > 20 * 1024 * 1024) throw new Error("Materialul depășește limita Telegram VORTYX de 20 MB sau este gol.");
+          const ext = contentType.includes("png") ? "png" : contentType.includes("webp") ? "webp" : contentType.includes("gif") ? "gif" : contentType.includes("mp4") ? "mp4" : contentType.includes("webm") ? "webm" : contentType.includes("pdf") ? "pdf" : contentType.includes("jpeg") ? "jpg" : "bin";
+          const form = new FormData();
+          form.append("chat_id", String(env.VORTYX_GROUP_ID));
+          form.append("message_thread_id", String(threadId));
+          form.append("caption", caption);
+          form.append("parse_mode", "HTML");
+          const blob = new Blob([buffer], { type: contentType });
+          if (kind === "image" && buffer.byteLength <= 10 * 1024 * 1024 && ["image/jpeg", "image/png"].includes(contentType)) {
+            form.append("photo", blob, "vortyx-brand-spot." + ext);
+            sent = await fetch("https://api.telegram.org/bot" + getTelegramToken(env) + "/sendPhoto", { method: "POST", body: form });
+          } else if (kind === "video" && contentType === "video/mp4") {
+            form.append("video", blob, "vortyx-brand-spot." + ext);
+            sent = await fetch("https://api.telegram.org/bot" + getTelegramToken(env) + "/sendVideo", { method: "POST", body: form });
+          } else {
+            form.append("document", blob, "vortyx-brand-spot." + ext);
+            sent = await fetch("https://api.telegram.org/bot" + getTelegramToken(env) + "/sendDocument", { method: "POST", body: form });
+          }
+          const responseObject = sent;
+          let payload;
+          try { payload = await responseObject.json(); } catch (_) { throw new Error("Telegram nu a returnat un răspuns valid pentru material."); }
+          if (!responseObject.ok || !payload?.ok) throw new Error(payload?.description || "Telegram nu a acceptat materialul.");
+          sent = payload;
+        }
+        const messageId = sent?.result?.message_id;
+        if (!messageId) throw new Error("Telegram nu a confirmat ID-ul mesajului materialului.");
+        await env.VORTYX_BOT_STATE.put(key, "sent:" + messageId, { expirationTtl: 60 * 60 * 24 * 365 });
+        results.push({ asset_id: asset.id, campaign_id: campaign.id, message_id: messageId, thread_id: threadId });
+      } catch (error) {
+        await env.VORTYX_BOT_STATE.delete(key);
+        results.push({ asset_id: asset.id, campaign_id: campaign.id, error: String(error?.message || error).slice(0, 250) });
+        console.error("VORTYX Brand Spot asset publish failed:", asset.id, error.message);
+      }
+    }
+  }
+  return { published: results.filter(x => x.message_id).length, results };
+}
+
 async function runVortyxScheduled(env, scheduledTime = Date.now()) {
   const photoQueue = await processCreatorAiPhotoQueue(env).catch(error => {
     console.error("VORTYX photo queue failed:", error.message);
@@ -4129,12 +4208,16 @@ async function runVortyxScheduled(env, scheduledTime = Date.now()) {
     console.error("VORTYX Brand Spots publish failed:", error.message);
     return { ok: false, error: String(error?.message || error).slice(0, 250) };
   });
+  const brandSpotAssets = await publishPendingBrandSpotAssets(env).catch(error => {
+    console.error("VORTYX Brand Spot assets publish failed:", error.message);
+    return { ok: false, error: String(error?.message || error).slice(0, 250) };
+  });
   const campaignSync = await syncVortyxCampaigns(env).catch(error => {
     console.error("VORTYX campaign sync failed:", error.message);
     return { ok: false, error: String(error?.message || error).slice(0, 250) };
   });
   if (String(env.VORTYX_AUTOPUBLISH || "").toLowerCase() !== "true") {
-    return { ok: true, disabled: true, campaignSync, photoQueue, brandSpots, message: "News autopublish disabled; campaign sync and creator photo queue run independently." };
+    return { ok: true, disabled: true, campaignSync, photoQueue, brandSpots, brandSpotAssets, message: "News autopublish disabled; campaign sync, Brand Spot assets and creator photo queue run independently." };
   }
   if (!env.VORTYX_BOT_STATE) throw new Error("Bind KV namespace VORTYX_BOT_STATE before enabling automation.");
   const timezone = String(env.VORTYX_TIMEZONE || "Europe/Bucharest");
@@ -4145,7 +4228,7 @@ async function runVortyxScheduled(env, scheduledTime = Date.now()) {
   const dailyPosts = 10;
   const slot = Math.floor(clock.minuteOfDay / interval);
   const slotKey = `channel:${clock.dateKey}:${slot}`;
-  const results = { ok: true, date: clock.dateKey, timezone, dailyPosts, slot, campaignSync, photoQueue, brandSpots, channel: null, group: [] };
+  const results = { ok: true, date: clock.dateKey, timezone, dailyPosts, slot, campaignSync, photoQueue, brandSpots, brandSpotAssets, channel: null, group: [] };
   if (!(await env.VORTYX_BOT_STATE.get(slotKey))) {
     try {
       results.channel = await publishScheduledNews(env, clock.dateKey, slot);
