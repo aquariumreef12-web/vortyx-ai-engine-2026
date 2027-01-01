@@ -3925,8 +3925,15 @@ async function vxBrandSpotsClick(request, env) {
     await supabaseRequest(env, "brand_spot_tracking?id=eq." + encodeURIComponent(row.id), {
       method: "PATCH", body: { clicks: Number(row.clicks || 0) + 1, updated_at: new Date().toISOString() }
     });
-    const destination = "https://www.tiktok.com/t/ZSqTWLUsm/";
-    return Response.redirect(destination, 302);
+    const campaigns = await supabaseRequest(env,"brand_partnership_campaigns?select=tracking_destination_url,title&id=eq."+encodeURIComponent(row.campaign_id)+"&limit=1");
+    const configured = Array.isArray(campaigns) && campaigns[0] && /^https:\/\//i.test(String(campaigns[0].tracking_destination_url||"")) ? String(campaigns[0].tracking_destination_url) : "https://www.tiktok.com/t/ZSqTWLUsm/";
+    const target = new URL(configured);
+    target.searchParams.set("utm_source","vortyx");
+    target.searchParams.set("utm_medium","creator");
+    target.searchParams.set("utm_campaign",String(row.campaign_id));
+    target.searchParams.set("utm_content",String(row.creator_id));
+    target.searchParams.set("vx_ref",code);
+    return Response.redirect(target.toString(), 302);
   } catch (error) {
     console.error("Brand Spots tracking click:", error.message);
     return Response.redirect("https://aquariumreef12-web.github.io/vortyx-international1/", 302);
