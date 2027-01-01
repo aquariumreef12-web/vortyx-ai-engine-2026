@@ -3240,7 +3240,7 @@ async function sendCampaignRadarResults(env, chatId) {
       try { return new URL(article.link).hostname.replace(/^www\./, ""); }
       catch { return "Sursa originală"; }
     })();
-    const caption = `📡 <b>VORTYX CAMPAIGN RADAR ${index + 1}/${articles.length}</b>\n📅 ${escapeTelegramHtml(publishedDate)}\n🌐 ${escapeTelegramHtml(sourceHost)}\n\n${escapeTelegramHtml(editorial).slice(0, 650)}\n\n🔗 ${escapeTelegramHtml(article.link)}`;
+    const caption = `📡 <b>VORTYX CAMPAIGN RADAR ${index + 1}/${articles.length}</b>\n📅 ${escapeTelegramHtml(publishedDate)}\n🌐 ${escapeTelegramHtml(sourceHost)}\n\n${escapeTelegramHtml(editorial).slice(0, 650)}\n\n🔗 ${escapeTelegramHtml(article.link)}${articleImageAttribution(article)}`;
 
     if (imageUrl) {
       try { await sendTelegramPhoto(env, chatId, imageUrl, caption); }
@@ -3254,6 +3254,66 @@ async function sendCampaignRadarResults(env, chatId) {
   }
 
   return { count: articles.length, sources: articles.map(article => article.link) };
+}
+
+async function discoverCommonsNewsImage(article) {
+  const title = String(article?.title || "").trim();
+  if (!title) return "";
+  const stop = new Set(["tiktok","live","creator","creators","streaming","update","updates","the","and","for","with","from","about","into","how","what","new"]);
+  const tokens = title.toLowerCase().normalize("NFD").replace(/[\\u0300-\\u036f]/g, "")
+    .replace(/[^a-z0-9 ]/g, " ").split(/\\s+/).filter(word => word.length > 3 && !stop.has(word));
+  const query = ["TikTok", ...tokens.slice(0, 5)].join(" ");
+  const endpoint = new URL("https://commons.wikimedia.org/w/api.php");
+  endpoint.search = new URLSearchParams({
+    action: "query", generator: "search", gsrsearch: query, gsrnamespace: "6",
+    gsrlimit: "8", prop: "imageinfo", iiprop: "url|extmetadata", iiurlwidth: "1280",
+    format: "json", origin: "*"
+  }).toString();
+  try {
+    const response = await fetch(endpoint.toString(), {
+      headers: { "User-Agent": "VORTYXAgencyNewsBot/1.0 (news image lookup)" },
+      cf: { cacheTtl: 900, cacheEverything: false }
+    });
+    if (!response.ok) throw new Error("Wikimedia Commons HTTP " + response.status);
+    const payload = await response.json();
+    const pages = Object.values(payload?.query?.pages || {});
+    const ranked = pages.map(page => {
+      const fileTitle = String(page?.title || "").toLowerCase().replace(/^file:/, "");
+      const normalized = fileTitle.normalize("NFD").replace(/[\\u0300-\\u036f]/g, "").replace(/[^a-z0-9 ]/g, " ");
+      const matches = tokens.filter(token => normalized.includes(token)).length;
+      const score = tokens.length ? matches / Math.min(tokens.length, 4) : 0;
+      const info = page?.imageinfo?.[0] || {};
+      const meta = info.extmetadata || {};
+      const license = String(meta.LicenseShortName?.value || "").replace(/<[^>]*>/g, "").trim();
+      const artist = String(meta.Artist?.value || meta.Credit?.value || "").replace(/<[^>]*>/g, " ").replace(/\\s+/g, " ").trim();
+      return { url: info.thumburl || info.url || "", score, license, artist, title: page?.title || "" };
+    }).filter(item => item.url && item.score >= 0.25 && item.license);
+    ranked.sort((a, b) => b.score - a.score);
+    for (const item of ranked.slice(0, 4)) {
+      try {
+        const check = await fetch(item.url, {
+          method: "GET", redirect: "follow",
+          headers: { "User-Agent": "Mozilla/5.0 (compatible; VORTYXBot/1.0)", "Accept": "image/*" }
+        });
+        const type = (check.headers.get("content-type") || "").toLowerCase();
+        const valid = check.ok && type.startsWith("image/") && !type.includes("svg");
+        try { await check.body?.cancel(); } catch (_) {}
+        if (!valid) continue;
+        article.imageAttribution = [item.artist, item.license, "Wikimedia Commons"].filter(Boolean).join(" · ");
+        article.imageFilePage = "https://commons.wikimedia.org/wiki/" + encodeURIComponent(item.title.replace(/ /g, "_"));
+        return check.url || item.url;
+      } catch (_) {}
+    }
+  } catch (error) {
+    console.warn("Wikimedia Commons image fallback unavailable:", error.message);
+  }
+  return "";
+}
+
+function articleImageAttribution(article) {
+  if (!article?.imageAttribution) return "";
+  return "\\n🖼 Imagine: " + escapeTelegramHtml(String(article.imageAttribution).slice(0, 220)) +
+    (article.imageFilePage ? " · " + escapeTelegramHtml(article.imageFilePage) : "");
 }
 
 async function discoverArticleImage(article) {
@@ -3355,6 +3415,8 @@ async function discoverArticleImage(article) {
       try { await check.body?.cancel(); } catch (_) {}
     } catch (_) {}
   }
+  const commonsImage = await discoverCommonsNewsImage(article);
+  if (commonsImage) return commonsImage;
   return "";
 }
 
