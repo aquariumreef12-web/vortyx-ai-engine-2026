@@ -4417,11 +4417,11 @@ async function vxHashCreatorPin(pin) {
     const bits = await crypto.subtle.deriveBits({
       name: "PBKDF2",
       salt: new Uint8Array(salt).buffer,
-      iterations: 120000,
+      iterations: 100000,
       hash: "SHA-256"
     }, key, 256);
     step = "serializare_hash";
-    return "pbkdf2$120000$" + vxPinHex(salt) + "$" + vxPinHex(bits);
+    return "pbkdf2$100000$" + vxPinHex(salt) + "$" + vxPinHex(bits);
   } catch (error) {
     const name = String(error?.name || "Error").slice(0, 40);
     console.error("Creator PIN hash failed at substep:", step, name, String(error?.message || "").slice(0, 180));
