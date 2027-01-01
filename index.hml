@@ -4082,7 +4082,7 @@ async function vxReserveCreatorAiUsage(env, username, engine) {
   if (limit > 0) {
     const start = new Date();
     start.setUTCHours(0, 0, 0, 0);
-    const statusFilter = engine === "photo" ? "&status=in.(completed,started)" : "";
+    const statusFilter = "&status=eq.completed";
     const rows = await supabaseRequest(env, "creator_ai_usage?select=id&engine=eq." + engine + "&created_at=gte." + encodeURIComponent(start.toISOString()) + statusFilter);
     if ((Array.isArray(rows) ? rows.length : 0) >= limit) {
       return { ok: false, status: 429, error: "Limita zilnică VORTYX pentru acest motor a fost atinsă. Cererile eșuate nu consumă limita." };
@@ -4839,6 +4839,7 @@ export default {
         try {
           providerData = responseText ? JSON.parse(responseText) : {};
         } catch {
+          if (usageId) await vxFinishCreatorAiUsage(env, usageId, "failed");
           return json({
             ok: false,
             error: "Agnes returned a non-JSON response. Check the Agnes API base URL and Worker deployment.",
@@ -4848,8 +4849,13 @@ export default {
         }
 
         if (!response.ok) {
+
+          if (usageId) await vxFinishCreatorAiUsage(env, usageId, "failed");
+
           return json({
+
             ok: false,
+
             error: providerData.error?.message || providerData.error || providerData.message || `Agnes request failed (HTTP ${response.status}).`,
             upstreamStatus: response.status,
             upstreamResponse: providerData
@@ -4866,6 +4872,7 @@ export default {
           const videoId = result.video_id || result.videoId || result.task_id || result.taskId || result.job_id || result.jobId || result.id;
           const videoUrl = result.url || result.video_url || result.download_url || result.videoUrl;
           if (!videoId && !videoUrl) {
+            if (usageId) await vxFinishCreatorAiUsage(env, usageId, "failed");
             return json({
               ok: false,
               error: "Agnes returned HTTP 2xx but no video ID or video URL. Check that the request reached the Agnes video API.",
