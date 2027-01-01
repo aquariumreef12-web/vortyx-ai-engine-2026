@@ -4339,8 +4339,8 @@ function vxRandomToken(bytes = 24) {
 async function vxFindActiveCreator(env, username) {
   const target = vxNormalizeTikTokUsername(username);
   if (!target) return null;
-  // Caută direct username-ul, nu descărca întregul registru de creatori.
-  // Unele înregistrări istorice pot păstra @ în câmpul TikTok.
+  // Sursa unică este public.creators, aceeași listă folosită de VORTYX Manager.
+  // Apartenența nu depinde de statusul "Activ": Backstage folosește și "Available".
   let rows = await supabaseRequest(env,
     "creators?select=id,tiktok_username,status,is_archived,import_metadata&tiktok_username=ilike." +
     encodeURIComponent(target) + "&limit=10");
@@ -4349,16 +4349,10 @@ async function vxFindActiveCreator(env, username) {
       "creators?select=id,tiktok_username,status,is_archived,import_metadata&tiktok_username=ilike.%40" +
       encodeURIComponent(target) + "&limit=10");
   }
-  return (Array.isArray(rows) ? rows : []).find(row => {
-    if (row.is_archived === true) return false;
-    const backstageStatus = String(row.import_metadata?.backstage_status || "").trim().toLowerCase();
-    const internalStatus = String(row.status || "").trim().toLowerCase();
-    const blockedStatuses = ["suspended", "suspendat", "former", "inactive", "inactiv", "exited", "rejected", "blocked", "archived"];
-    if (blockedStatuses.includes(internalStatus)) return false;
-    const effectiveStatus = backstageStatus || internalStatus;
-    return vxNormalizeTikTokUsername(row.tiktok_username) === target &&
-      ["activ", "active"].includes(effectiveStatus);
-  }) || null;
+  return (Array.isArray(rows) ? rows : []).find(row =>
+    row.is_archived !== true &&
+    vxNormalizeTikTokUsername(row.tiktok_username) === target
+  ) || null;
 }
 async function vxCreatorAccessRecord(env, username) {
   const rows = await supabaseRequest(env,
