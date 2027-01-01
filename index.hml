@@ -3312,7 +3312,7 @@ async function discoverCommonsNewsImage(article) {
 
 function articleImageAttribution(article) {
   if (!article?.imageAttribution) return "";
-  return "\\n🖼 Imagine: " + escapeTelegramHtml(String(article.imageAttribution).slice(0, 220)) +
+  return "\n🖼 Imagine: " + escapeTelegramHtml(String(article.imageAttribution).slice(0, 220)) +
     (article.imageFilePage ? " · " + escapeTelegramHtml(article.imageFilePage) : "");
 }
 
