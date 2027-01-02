@@ -167,7 +167,7 @@ async function supabaseRequest(env, table, options = {}) {
 
 
 
-  if (!["creators", "matches", "telegram_access", "profiles", "vortyx_agency_modules", "vortyx_campaign_publications", "creator_ai_access", "creator_ai_settings", "creator_ai_usage", "brand_partnership_campaigns", "brand_spot_applications", "brand_spot_assets", "brand_spot_asset_selections", "brand_spot_tracking", "brand_spot_submissions", "brand_spot_earnings", "brand_campaign_deliverables", "backstage_snapshots", "creator_external_ids", "vortyx_live_rewards_daily_scores", "vortyx_live_rewards_telegram_publications", "rpc/vx_claim_creator_ai_photo_queue"].includes(tableName)) {
+  if (!["creators", "matches", "telegram_access", "profiles", "vortyx_agency_modules", "vortyx_campaign_publications", "creator_ai_access", "creator_ai_settings", "creator_ai_usage", "brand_partnership_campaigns", "brand_spot_applications", "brand_spot_assets", "brand_spot_asset_selections", "brand_spot_tracking", "brand_spot_submissions", "brand_spot_earnings", "brand_campaign_deliverables", "backstage_snapshots", "backstage_daily_snapshots", "creator_external_ids", "vortyx_live_rewards_daily_scores", "vortyx_live_rewards_telegram_publications", "rpc/vx_claim_creator_ai_photo_queue"].includes(tableName)) {
 
     throw new Error("Table not allowed.");
 
@@ -4321,6 +4321,94 @@ async function vxLiveRewardsGetBackstageCreators(env, creatorIds) {
   const rows = await supabaseRequest(env, "creators?select=id,full_name,tiktok_username,is_archived,import_metadata&id=in.(" + ids.map(encodeURIComponent).join(",") + ")");
   return (Array.isArray(rows) ? rows : []).filter(row => vxLiveRewardsBackstageId(row));
 }
+async function vxLiveRewardsBackstageImportRoute(request, env) {
+  if (request.method.toUpperCase() === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
+  if (request.method.toUpperCase() !== "POST") return json({ ok:false, error:"Method not allowed." }, 405);
+  const identity = await vxLiveRewardsAdminIdentity(request, env);
+  if (identity.error) return json({ ok:false, error:identity.error }, identity.status);
+  const body = await readJson(request);
+  const scoreDate = String(body.score_date || "").trim();
+  const mode = String(body.metric_mode || "cumulative").toLowerCase();
+  const incoming = Array.isArray(body.rows) ? body.rows : [];
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(scoreDate)) return json({ ok:false, error:"score_date trebuie să fie YYYY-MM-DD." }, 400);
+  if (!["daily","cumulative"].includes(mode)) return json({ ok:false, error:"Tipul raportului Backstage nu a putut fi determinat." }, 400);
+  if (!incoming.length || incoming.length > 500) return json({ ok:false, error:"Importul trebuie să conțină între 1 și 500 de creatori." }, 400);
+  const creatorIds = incoming.map(x => String(x?.creator_id || "").trim());
+  if (new Set(creatorIds).size !== creatorIds.length) return json({ ok:false, error:"Există creatori duplicați în importul LIVE REWARDS." }, 409);
+  const eligible = await vxLiveRewardsGetBackstageCreators(env, creatorIds);
+  const eligibleById = new Map(eligible.map(x => [String(x.id), x]));
+  const invalid = creatorIds.filter(id => !eligibleById.has(id));
+  if (invalid.length) return json({ ok:false, error:"Importul LIVE REWARDS a fost respins: creatorii trebuie să fie validați în lista Backstage din public.creators.", rejected_creator_ids:invalid.slice(0,20) }, 422);
+  const metric = (value,key,max=9000000000000000) => {
+    const n = Number(value ?? 0);
+    if (!Number.isFinite(n) || n < 0 || n > max) throw new Error("Valoare Backstage invalidă pentru " + key + ".");
+    return n;
+  };
+  const snapshots = [];
+  const scoreRows = [];
+  let baselineCount = 0;
+  try {
+    for (const item of incoming) {
+      const creator = eligibleById.get(String(item.creator_id));
+      const backstageId = vxLiveRewardsBackstageId(creator);
+      if (String(item.tiktok_creator_id || "") !== backstageId) throw new Error("ID TikTok diferit de identitatea Backstage validată pentru " + (item.username || item.creator_id) + ".");
+      const diamonds = metric(item.diamonds,"diamonds");
+      const liveMinutes = metric(item.live_minutes,"live_minutes",1000000);
+      const liveDays = metric(item.live_days,"live_days",10000);
+      const previousRows = await supabaseRequest(env,
+        "backstage_daily_snapshots?select=diamonds,live_minutes,live_days,snapshot_date&creator_id=eq." +
+        encodeURIComponent(item.creator_id) + "&snapshot_date=lt." + scoreDate + "&order=snapshot_date.desc&limit=1");
+      const previous = Array.isArray(previousRows) ? previousRows[0] : null;
+      if (mode === "cumulative" && !previous) baselineCount++;
+      const delta = (current, prior) => mode === "daily" ? current : (previous ? Math.max(0, current - Number(prior || 0)) : 0);
+      const dailyDiamonds = Math.floor(delta(diamonds, previous?.diamonds));
+      const dailyMinutes = Math.floor(delta(liveMinutes, previous?.live_minutes));
+      const dailyLiveDays = Math.floor(delta(liveDays, previous?.live_days));
+      // Starter rubric: 1 point per 10 LIVE minutes (cap 60), 1 per 1,000 diamonds (cap 40), 5 per new LIVE day (cap 10).
+      // Mission points stay zero until a verified mission source is connected.
+      const activityPoints = Math.min(60, Math.floor(dailyMinutes / 10));
+      const diamondsPoints = Math.min(40, Math.floor(dailyDiamonds / 1000));
+      const progressPoints = Math.min(10, Math.max(0, dailyLiveDays) * 5);
+      const missionPoints = 0;
+      const rawMetrics = item.raw_metrics && typeof item.raw_metrics === "object" ? item.raw_metrics : {};
+      snapshots.push({
+        creator_id:item.creator_id, snapshot_date:scoreDate, country:String(body.country || "RO"),
+        diamonds, live_minutes:liveMinutes, live_days:liveDays, metric_mode:mode,
+        source_file_name:String(body.source_file_name || "").slice(0,255),
+        raw_metrics:rawMetrics, import_hash:String(body.import_hash || "").slice(0,128) || null,
+        imported_by:identity.userId, imported_at:new Date().toISOString()
+      });
+      scoreRows.push({
+        creator_id:item.creator_id, score_date:scoreDate, live_minutes:dailyMinutes,
+        diamonds:dailyDiamonds, activity_points:activityPoints, diamonds_points:diamondsPoints,
+        progress_points:progressPoints, mission_points:missionPoints,
+        source_type:"backstage_import", verification_status:"verified",
+        source_reference:backstageId, verified_at:new Date().toISOString(), verified_by:identity.userId,
+        metadata:{
+          scoring_version:"starter-v1", metric_mode:mode, source_file_name:String(body.source_file_name || "").slice(0,255),
+          raw_cumulative:{diamonds,live_minutes:liveMinutes,live_days:liveDays},
+          daily_delta:{diamonds:dailyDiamonds,live_minutes:dailyMinutes,live_days:dailyLiveDays},
+          scoring:{activity:"1 point / 10 LIVE minutes, max 60",diamonds:"1 point / 1,000 diamonds, max 40",progress:"5 points / new LIVE day, max 10",missions:"0 until verified mission source is connected"},
+          baseline_available:Boolean(previous)
+        },
+        updated_at:new Date().toISOString()
+      });
+    }
+  } catch (error) { return json({ ok:false, error:error.message }, 400); }
+  await supabaseRequest(env,"backstage_daily_snapshots?on_conflict=creator_id%2Csnapshot_date",{
+    method:"POST",body:snapshots,prefer:"resolution=merge-duplicates,return=minimal"
+  });
+  const saved = await supabaseRequest(env,"vortyx_live_rewards_daily_scores?on_conflict=creator_id%2Cscore_date",{
+    method:"POST",body:scoreRows,prefer:"resolution=merge-duplicates,return=representation"
+  });
+  return json({
+    ok:true,score_date:scoreDate,metric_mode:mode,snapshots_saved:snapshots.length,
+    scored:Array.isArray(saved)?saved.length:scoreRows.length,baseline_only:baselineCount,
+    eligible_source:"public.creators / TikTok Backstage",verification_status:"verified",
+    scoring_version:"starter-v1"
+  });
+}
+
 async function vxLiveRewardsDailyScoresRoute(request, env) {
   if (request.method.toUpperCase() === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
   const identity = await vxLiveRewardsAdminIdentity(request, env);
@@ -4807,6 +4895,10 @@ export default {
     const path = getPath(request.url);
 
     const method = request.method.toUpperCase();
+    if (path === "/api/live-rewards/backstage-import") {
+      try { return await vxLiveRewardsBackstageImportRoute(request, env); }
+      catch (error) { console.error("VORTYX LIVE REWARDS Backstage import failed:", error.message); return json({ ok:false, error:"Importul automat LIVE REWARDS nu a putut fi finalizat." }, 503); }
+    }
     if (path === "/api/live-rewards/daily-scores") {
       try { return await vxLiveRewardsDailyScoresRoute(request, env); }
       catch (error) {
