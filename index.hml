@@ -4313,7 +4313,7 @@ async function vxLiveRewardsAdminIdentity(request, env) {
 function vxLiveRewardsBackstageId(creator) {
   const metadata = creator?.import_metadata && typeof creator.import_metadata === "object" ? creator.import_metadata : {};
   const id = String(metadata.tiktokCreatorId || "").trim();
-  return metadata.vortyx_source === "backstage" && /^\d{10,25}$/.test(id) && creator.is_archived !== true ? id : "";
+  return metadata.vortyx_source === "backstage" && Boolean(metadata.lastBackstageImport) && metadata.backstage_present !== false && /^\d{10,25}$/.test(id) && creator.is_archived !== true ? id : "";
 }
 async function vxLiveRewardsGetBackstageCreators(env, creatorIds) {
   const ids = [...new Set((creatorIds || []).map(x => String(x || "").trim()).filter(x => /^[0-9a-f-]{36}$/i.test(x)))];
