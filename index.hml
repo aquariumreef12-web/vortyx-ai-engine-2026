@@ -4474,10 +4474,10 @@ async function vxLiveRewardsDailyScoresRoute(request, env) {
   });
   return json({ ok: true, score_date: scoreDate, imported: Array.isArray(saved) ? saved.length : records.length, eligible_source: "public.creators / TikTok Backstage", verification_status: "verified" });
 }
-async function publishVortyxLiveRewardsDaily(env, scheduledTime = Date.now()) {
+async function publishVortyxLiveRewardsDaily(env, scheduledTime = Date.now(), options = {}) {
   const clock = localClock("Europe/Bucharest", new Date(scheduledTime));
-  if (clock.hour !== 23 || clock.minute < 55) return { skipped: true, reason: "outside_daily_publish_window" };
-  const date = clock.dateKey;
+  if (!options.force && (clock.hour !== 23 || clock.minute < 55)) return { skipped: true, reason: "outside_daily_publish_window" };
+  const date = options.date || clock.dateKey;
   const chatId = String(env.VORTYX_GROUP_ID || "").trim();
   if (!chatId || !getTelegramToken(env)) return { skipped: true, reason: "telegram_group_or_bot_not_configured" };
   const existing = await supabaseRequest(env, "vortyx_live_rewards_telegram_publications?select=status,message_id,attempts&score_date=eq." + date + "&limit=1");
@@ -4902,6 +4902,22 @@ export default {
     if (path === "/api/live-rewards/backstage-import") {
       try { return await vxLiveRewardsBackstageImportRoute(request, env); }
       catch (error) { console.error("VORTYX LIVE REWARDS Backstage import failed:", error.message); return json({ ok:false, error:"Importul automat LIVE REWARDS nu a putut fi finalizat." }, 503); }
+    }
+    if (path === "/api/live-rewards/publish-now") {
+      if (method !== "POST") return json({ ok:false, error:"Method not allowed." },405);
+      const identity = await vxLiveRewardsAdminIdentity(request, env);
+      if (identity.error) return json({ ok:false, error:identity.error },identity.status);
+      try {
+        const body = await readJson(request);
+        const scoreDate = String(body.score_date || "").trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(scoreDate)) return json({ok:false,error:"score_date trebuie să fie YYYY-MM-DD."},400);
+        const result = await publishVortyxLiveRewardsDaily(env, Date.now(), { force:true, date:scoreDate });
+        if (result.published || result.reason === "already_published") return json({ok:true,...result});
+        return json({ok:false,...result,error:result.reason === "no_verified_backstage_scores" ? "Nu există punctaje verificate pentru această dată." : "Publicarea nu a putut fi efectuată."},result.reason === "telegram_group_or_bot_not_configured" ? 503 : 409);
+      } catch (error) {
+        console.error("VORTYX LIVE REWARDS manual Telegram publish failed:",error.message);
+        return json({ok:false,error:"Eroare la publicarea manuală în Telegram: "+String(error?.message||error).slice(0,250)},503);
+      }
     }
     if (path === "/api/live-rewards/daily-scores") {
       try { return await vxLiveRewardsDailyScoresRoute(request, env); }
