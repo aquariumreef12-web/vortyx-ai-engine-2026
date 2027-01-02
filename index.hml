@@ -35,7 +35,8 @@ const VORTYX_TOPIC_CONFIG = Object.freeze({
   "861": { name: "CREATOR GROWTH", category: "growth", instruction: "Oferă recomandări practice de analiză și dezvoltare a creatorilor: conținut, consecvență, comunitate și optimizarea LIVE-urilor." },
   "862": { name: "ACADEMIA VORTYX", category: "academy", instruction: "Explică pas cu pas, ca într-o lecție: competențe LIVE, comunicare, strategie, siguranță și exerciții." },
   "863": { name: "VORTYX NEWS", category: "news", instruction: "Răspunde despre știri TikTok LIVE recente și verificate. Pentru comanda /stiri folosește fluxul editorial NEWS." },
-  "1064": { name: "🔥 VORTYX BRAND SPOT", category: "brand_spots", instruction: "Răspunde despre campaniile VORTYX BRAND SPOT, materialele promoționale, înscriere, livrabile, linkurile postărilor și premiile afișate. Nu promite premii sau selecții care nu sunt confirmate în campanie." }
+  "1064": { name: "🔥 VORTYX BRAND SPOT", category: "brand_spots", instruction: "Răspunde despre campaniile VORTYX BRAND SPOT, materialele promoționale, înscriere, livrabile, linkurile postărilor și premiile afișate. Nu promite premii sau selecții care nu sunt confirmate în campanie." },
+  "1088": { name: "🏆 VORTYX LIVE REWARDS", category: "live_rewards", instruction: "Topic oficial VORTYX LIVE REWARDS. Clasamentele și punctajele se referă exclusiv la creatorii validați ai agenției importați din TikTok Backstage în public.creators. Nu include recruitment_leads, candidați sau profiluri externe. Nu inventa punctaje, poziții, premii sau rezultate; folosește numai date validate din sistem." }
 });
 
 const VORTYX_BRAND_SPOTS_THREAD_ID = 1064;
