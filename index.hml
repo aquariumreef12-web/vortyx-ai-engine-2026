@@ -4447,7 +4447,7 @@ async function runVortyxScheduled(env, scheduledTime = Date.now()) {
     return { ok: false, error: String(error?.message || error).slice(0, 250) };
   });
   if (String(env.VORTYX_AUTOPUBLISH || "").toLowerCase() !== "true") {
-    return { ok: true, disabled: true, campaignSync, photoQueue, brandSpots, brandSpotAssets, message: "News autopublish disabled; campaign sync, Brand Spot assets and creator photo queue run independently." };
+    return { ok: true, disabled: true, campaignSync, photoQueue, brandSpots, brandSpotAssets, liveRewards, message: "News autopublish disabled; campaign sync, Brand Spot assets, creator photo queue and LIVE REWARDS run independently." };
   }
   if (!env.VORTYX_BOT_STATE) throw new Error("Bind KV namespace VORTYX_BOT_STATE before enabling automation.");
   const timezone = String(env.VORTYX_TIMEZONE || "Europe/Bucharest");
