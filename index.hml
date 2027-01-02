@@ -167,7 +167,7 @@ async function supabaseRequest(env, table, options = {}) {
 
 
 
-  if (!["creators", "matches", "telegram_access", "profiles", "vortyx_agency_modules", "vortyx_campaign_publications", "creator_ai_access", "creator_ai_settings", "creator_ai_usage", "brand_partnership_campaigns", "brand_spot_applications", "brand_spot_assets", "brand_spot_asset_selections", "brand_spot_tracking", "brand_spot_submissions", "brand_spot_earnings", "brand_campaign_deliverables", "rpc/vx_claim_creator_ai_photo_queue"].includes(tableName)) {
+  if (!["creators", "matches", "telegram_access", "profiles", "vortyx_agency_modules", "vortyx_campaign_publications", "creator_ai_access", "creator_ai_settings", "creator_ai_usage", "brand_partnership_campaigns", "brand_spot_applications", "brand_spot_assets", "brand_spot_asset_selections", "brand_spot_tracking", "brand_spot_submissions", "brand_spot_earnings", "brand_campaign_deliverables", "backstage_snapshots", "creator_external_ids", "vortyx_live_rewards_daily_scores", "vortyx_live_rewards_telegram_publications", "rpc/vx_claim_creator_ai_photo_queue"].includes(tableName)) {
 
     throw new Error("Table not allowed.");
 
@@ -4292,7 +4292,143 @@ async function publishPendingBrandSpotAssets(env) {
   return { published: results.filter(x => x.message_id).length, results };
 }
 
+
+/* VORTYX LIVE REWARDS — Backstage-only daily leaderboard */
+async function vxLiveRewardsAdminIdentity(request, env) {
+  const token = String(request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
+  const base = String(env.SUPABASE_URL || "").replace(/\/+$/, "");
+  const anon = String(env.SUPABASE_ANON_KEY || env.SUPABASE_PUBLISHABLE_KEY || "").trim();
+  if (!token || !base || !anon) return { error: "Sesiune Supabase lipsă.", status: 401 };
+  const response = await fetch(base + "/auth/v1/user", { headers: { apikey: anon, Authorization: "Bearer " + token } });
+  if (!response.ok) return { error: "Sesiune Supabase invalidă sau expirată.", status: 401 };
+  const user = await response.json();
+  const userId = String(user?.id || "");
+  if (!userId) return { error: "Utilizator neidentificat.", status: 401 };
+  const profiles = await supabaseRequest(env, "profiles?id=eq." + encodeURIComponent(userId) + "&select=role,user_role&limit=1");
+  const profile = Array.isArray(profiles) ? profiles[0] : null;
+  const role = String(profile?.role || profile?.user_role || "").toLowerCase().trim();
+  if (!["admin", "administrator", "owner"].includes(role)) return { error: "Doar administratorii pot importa sau consulta punctajele VORTYX LIVE REWARDS.", status: 403 };
+  return { userId, role };
+}
+function vxLiveRewardsBackstageId(creator) {
+  const metadata = creator?.import_metadata && typeof creator.import_metadata === "object" ? creator.import_metadata : {};
+  const id = String(metadata.tiktokCreatorId || "").trim();
+  return metadata.vortyx_source === "backstage" && /^\d{10,25}$/.test(id) && creator.is_archived !== true ? id : "";
+}
+async function vxLiveRewardsGetBackstageCreators(env, creatorIds) {
+  const ids = [...new Set((creatorIds || []).map(x => String(x || "").trim()).filter(x => /^[0-9a-f-]{36}$/i.test(x)))];
+  if (!ids.length) return [];
+  const rows = await supabaseRequest(env, "creators?select=id,full_name,tiktok_username,is_archived,import_metadata&id=in.(" + ids.map(encodeURIComponent).join(",") + ")");
+  return (Array.isArray(rows) ? rows : []).filter(row => vxLiveRewardsBackstageId(row));
+}
+async function vxLiveRewardsDailyScoresRoute(request, env) {
+  const identity = await vxLiveRewardsAdminIdentity(request, env);
+  if (identity.error) return json({ ok: false, error: identity.error }, identity.status);
+  const method = request.method.toUpperCase();
+  if (method === "GET") {
+    const date = new URL(request.url).searchParams.get("date") || localClock("Europe/Bucharest", new Date()).dateKey;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return json({ ok: false, error: "Data trebuie să fie YYYY-MM-DD." }, 400);
+    const rows = await supabaseRequest(env, "vortyx_live_rewards_daily_scores?select=creator_id,score_date,live_minutes,diamonds,activity_points,diamonds_points,progress_points,mission_points,total_points,verification_status,source_type&score_date=eq." + date + "&verification_status=eq.verified&order=total_points.desc&limit=500");
+    const creators = await vxLiveRewardsGetBackstageCreators(env, (Array.isArray(rows) ? rows : []).map(x => x.creator_id));
+    const byId = new Map(creators.map(x => [String(x.id), x]));
+    const leaderboard = (Array.isArray(rows) ? rows : []).filter(x => byId.has(String(x.creator_id))).map(x => ({
+      creator_id: x.creator_id, name: byId.get(String(x.creator_id)).full_name,
+      username: byId.get(String(x.creator_id)).tiktok_username,
+      backstage_id: vxLiveRewardsBackstageId(byId.get(String(x.creator_id))),
+      live_minutes: x.live_minutes, diamonds: x.diamonds, total_points: x.total_points
+    })).slice(0, 10);
+    return json({ ok: true, date, topic_id: 1088, category: "live_rewards", eligible_source: "public.creators / TikTok Backstage", count: leaderboard.length, leaderboard });
+  }
+  if (method !== "POST") return json({ ok: false, error: "Method not allowed." }, 405);
+  const body = await readJson(request);
+  const scoreDate = String(body.score_date || "").trim();
+  const incoming = Array.isArray(body.scores) ? body.scores : [];
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(scoreDate)) return json({ ok: false, error: "score_date trebuie să fie YYYY-MM-DD." }, 400);
+  if (!incoming.length || incoming.length > 500) return json({ ok: false, error: "Trimite între 1 și 500 de punctaje." }, 400);
+  const creatorIds = incoming.map(x => String(x?.creator_id || "").trim());
+  if (new Set(creatorIds).size !== creatorIds.length) return json({ ok: false, error: "Există creatori duplicați în import." }, 409);
+  const eligible = await vxLiveRewardsGetBackstageCreators(env, creatorIds);
+  const eligibleIds = new Set(eligible.map(x => String(x.id)));
+  const invalid = creatorIds.filter(id => !eligibleIds.has(id));
+  if (invalid.length) return json({ ok: false, error: "Import respins: unul sau mai mulți creatori nu au identitate Backstage validă în public.creators.", rejected_creator_ids: invalid.slice(0, 20) }, 422);
+  const safeInt = (value, key, max = 1000000000) => {
+    const n = Number(value ?? 0);
+    if (!Number.isSafeInteger(n) || n < 0 || n > max) throw new Error("Valoare invalidă pentru " + key + ".");
+    return n;
+  };
+  let records;
+  try {
+    records = incoming.map(item => {
+      const creator = eligible.find(x => String(x.id) === String(item.creator_id));
+      return {
+        creator_id: String(item.creator_id), score_date: scoreDate,
+        live_minutes: safeInt(item.live_minutes, "live_minutes", 100000),
+        diamonds: safeInt(item.diamonds, "diamonds", 9000000000000000),
+        activity_points: safeInt(item.activity_points, "activity_points"),
+        diamonds_points: safeInt(item.diamonds_points, "diamonds_points"),
+        progress_points: safeInt(item.progress_points, "progress_points"),
+        mission_points: safeInt(item.mission_points, "mission_points"),
+        source_type: "backstage_import", verification_status: "verified",
+        source_reference: vxLiveRewardsBackstageId(creator), verified_at: new Date().toISOString(),
+        verified_by: identity.userId,
+        metadata: { imported_by: identity.userId, import_channel: "vortyx_live_rewards_admin_api" },
+        updated_at: new Date().toISOString()
+      };
+    });
+  } catch (error) { return json({ ok: false, error: error.message }, 400); }
+  const saved = await supabaseRequest(env, "vortyx_live_rewards_daily_scores?on_conflict=creator_id%2Cscore_date", {
+    method: "POST", body: records, prefer: "resolution=merge-duplicates,return=representation"
+  });
+  return json({ ok: true, score_date: scoreDate, imported: Array.isArray(saved) ? saved.length : records.length, eligible_source: "public.creators / TikTok Backstage", verification_status: "verified" });
+}
+async function publishVortyxLiveRewardsDaily(env, scheduledTime = Date.now()) {
+  const clock = localClock("Europe/Bucharest", new Date(scheduledTime));
+  if (clock.hour !== 23 || clock.minute < 55) return { skipped: true, reason: "outside_daily_publish_window" };
+  const date = clock.dateKey;
+  const chatId = String(env.VORTYX_GROUP_ID || "").trim();
+  if (!chatId || !getTelegramToken(env)) return { skipped: true, reason: "telegram_group_or_bot_not_configured" };
+  const existing = await supabaseRequest(env, "vortyx_live_rewards_telegram_publications?select=status,message_id,attempts&score_date=eq." + date + "&limit=1");
+  if (Array.isArray(existing) && existing[0]?.status === "published") return { skipped: true, reason: "already_published", date };
+  const scores = await supabaseRequest(env, "vortyx_live_rewards_daily_scores?select=creator_id,live_minutes,diamonds,total_points&score_date=eq." + date + "&verification_status=eq.verified&order=total_points.desc&limit=500");
+  const creators = await vxLiveRewardsGetBackstageCreators(env, (Array.isArray(scores) ? scores : []).map(x => x.creator_id));
+  const byId = new Map(creators.map(x => [String(x.id), x]));
+  const leaderboard = (Array.isArray(scores) ? scores : []).filter(x => byId.has(String(x.creator_id)))
+    .sort((a,b) => Number(b.total_points || 0) - Number(a.total_points || 0)).slice(0,10)
+    .map((x,i) => ({ rank:i+1, name:byId.get(String(x.creator_id)).full_name || byId.get(String(x.creator_id)).tiktok_username,
+      username:byId.get(String(x.creator_id)).tiktok_username, points:Number(x.total_points || 0) }));
+  if (!leaderboard.length) return { skipped: true, reason: "no_verified_backstage_scores", date };
+  const lines = leaderboard.map(x => x.rank + ". " + x.name + (x.username ? " (@" + String(x.username).replace(/^@/,"") + ")" : "") + " — " + x.points + " puncte").join("\n");
+  const message = "🏆 VORTYX LIVE REWARDS — TOP 10 ZILNIC\n📅 " + date + "\n\n" + lines +
+    "\n\nPunctaj calculat din date validate. Participă exclusiv creatorii importați din TikTok Backstage în VORTYX AGENCY.\n— VORTYX AGENCY";
+  const payloadHash = await vxSha256(message);
+  const attempts = Number(existing?.[0]?.attempts || 0) + 1;
+  await supabaseRequest(env, "vortyx_live_rewards_telegram_publications?on_conflict=score_date", {
+    method:"POST", body:{ score_date:date, chat_id:chatId, thread_id:1088, status:"sending", attempts,
+      payload_hash:payloadHash, last_error:null, updated_at:new Date().toISOString() },
+    prefer:"resolution=merge-duplicates,return=representation"
+  });
+  try {
+    const sent = await telegramApi(env, "sendMessage", { chat_id:chatId, message_thread_id:1088, text:message, disable_web_page_preview:true });
+    const messageId = sent?.result?.message_id;
+    if (!messageId) throw new Error("Telegram nu a returnat message_id.");
+    await supabaseRequest(env, "vortyx_live_rewards_telegram_publications?score_date=eq." + date, {
+      method:"PATCH", body:{ status:"published", message_id:Number(messageId), published_at:new Date().toISOString(),
+        updated_at:new Date().toISOString(), last_error:null }
+    });
+    return { published:true, date, topic_id:1088, count:leaderboard.length, message_id:messageId };
+  } catch (error) {
+    await supabaseRequest(env, "vortyx_live_rewards_telegram_publications?score_date=eq." + date, {
+      method:"PATCH", body:{ status:"failed", last_error:String(error?.message || error).slice(0,500), updated_at:new Date().toISOString() }
+    }).catch(() => null);
+    throw error;
+  }
+}
+
 async function runVortyxScheduled(env, scheduledTime = Date.now()) {
+  const liveRewards = await publishVortyxLiveRewardsDaily(env, scheduledTime).catch(error => {
+    console.error("VORTYX LIVE REWARDS daily publish failed:", error.message);
+    return { ok: false, error: String(error?.message || error).slice(0, 300) };
+  });
   const photoQueue = await processCreatorAiPhotoQueue(env).catch(error => {
     console.error("VORTYX photo queue failed:", error.message);
     return { ok: false, error: String(error?.message || error).slice(0, 250) };
@@ -4321,7 +4457,7 @@ async function runVortyxScheduled(env, scheduledTime = Date.now()) {
   const dailyPosts = 10;
   const slot = Math.floor(clock.minuteOfDay / interval);
   const slotKey = `channel:${clock.dateKey}:${slot}`;
-  const results = { ok: true, date: clock.dateKey, timezone, dailyPosts, slot, campaignSync, photoQueue, brandSpots, brandSpotAssets, channel: null, group: [] };
+  const results = { ok: true, date: clock.dateKey, timezone, dailyPosts, slot, campaignSync, photoQueue, brandSpots, brandSpotAssets, liveRewards, channel: null, group: [] };
   if (!(await env.VORTYX_BOT_STATE.get(slotKey))) {
     try {
       results.channel = await publishScheduledNews(env, clock.dateKey, slot);
@@ -4670,6 +4806,13 @@ export default {
     const path = getPath(request.url);
 
     const method = request.method.toUpperCase();
+    if (path === "/api/live-rewards/daily-scores") {
+      try { return await vxLiveRewardsDailyScoresRoute(request, env); }
+      catch (error) {
+        console.error("VORTYX LIVE REWARDS API failed:", error.message);
+        return json({ ok:false, error:"VORTYX LIVE REWARDS service temporarily unavailable." }, 503);
+      }
+    }
 if(path==="/api/public-creator-birthdays"){
       if(method!=="GET")return json({ok:false,error:"Method not allowed."},405);
       try{
