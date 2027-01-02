@@ -4347,6 +4347,13 @@ async function vxLiveRewardsBackstageImportRoute(request, env) {
   const snapshots = [];
   const scoreRows = [];
   let baselineCount = 0;
+  const previousResults = await Promise.all(creatorIds.map(async creatorId => {
+    const rows = await supabaseRequest(env,
+      "backstage_daily_snapshots?select=diamonds,live_minutes,live_days,snapshot_date&creator_id=eq." +
+      encodeURIComponent(creatorId) + "&snapshot_date=lt." + scoreDate + "&order=snapshot_date.desc&limit=1");
+    return [creatorId, Array.isArray(rows) ? rows[0] : null];
+  }));
+  const previousByCreator = new Map(previousResults);
   try {
     for (const item of incoming) {
       const creator = eligibleById.get(String(item.creator_id));
@@ -4355,10 +4362,7 @@ async function vxLiveRewardsBackstageImportRoute(request, env) {
       const diamonds = metric(item.diamonds,"diamonds");
       const liveMinutes = metric(item.live_minutes,"live_minutes",1000000);
       const liveDays = metric(item.live_days,"live_days",10000);
-      const previousRows = await supabaseRequest(env,
-        "backstage_daily_snapshots?select=diamonds,live_minutes,live_days,snapshot_date&creator_id=eq." +
-        encodeURIComponent(item.creator_id) + "&snapshot_date=lt." + scoreDate + "&order=snapshot_date.desc&limit=1");
-      const previous = Array.isArray(previousRows) ? previousRows[0] : null;
+      const previous = previousByCreator.get(String(item.creator_id)) || null;
       if (mode === "cumulative" && !previous) baselineCount++;
       const delta = (current, prior) => mode === "daily" ? current : (previous ? Math.max(0, current - Number(prior || 0)) : 0);
       const dailyDiamonds = Math.floor(delta(diamonds, previous?.diamonds));
