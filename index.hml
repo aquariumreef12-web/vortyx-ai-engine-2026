@@ -4322,6 +4322,7 @@ async function vxLiveRewardsGetBackstageCreators(env, creatorIds) {
   return (Array.isArray(rows) ? rows : []).filter(row => vxLiveRewardsBackstageId(row));
 }
 async function vxLiveRewardsDailyScoresRoute(request, env) {
+  if (request.method.toUpperCase() === "OPTIONS") return new Response(null, { status: 204, headers: CORS_HEADERS });
   const identity = await vxLiveRewardsAdminIdentity(request, env);
   if (identity.error) return json({ ok: false, error: identity.error }, identity.status);
   const method = request.method.toUpperCase();
