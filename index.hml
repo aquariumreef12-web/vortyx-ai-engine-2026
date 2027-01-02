@@ -4899,6 +4899,11 @@ export default {
     const path = getPath(request.url);
 
     const method = request.method.toUpperCase();
+
+    // CORS preflight trebuie tratat înaintea oricărei rute API, inclusiv LIVE REWARDS.
+    if (method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
     if (path === "/api/live-rewards/backstage-import") {
       try { return await vxLiveRewardsBackstageImportRoute(request, env); }
       catch (error) { console.error("VORTYX LIVE REWARDS Backstage import failed:", error.message); return json({ ok:false, error:"Importul automat LIVE REWARDS nu a putut fi finalizat." }, 503); }
