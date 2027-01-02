@@ -4421,7 +4421,7 @@ async function vxLiveRewardsDailyScoresRoute(request, env) {
   if (method === "GET") {
     const date = new URL(request.url).searchParams.get("date") || localClock("Europe/Bucharest", new Date()).dateKey;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return json({ ok: false, error: "Data trebuie să fie YYYY-MM-DD." }, 400);
-    const rows = await supabaseRequest(env, "vortyx_live_rewards_daily_scores?select=creator_id,score_date,live_minutes,diamonds,activity_points,diamonds_points,progress_points,mission_points,total_points,verification_status,source_type&score_date=eq." + date + "&verification_status=eq.verified&order=total_points.desc&limit=500");
+    const rows = await supabaseRequest(env, "vortyx_live_rewards_daily_scores?select=creator_id,score_date,live_minutes,diamonds,activity_points,diamonds_points,progress_points,mission_points,total_points,verification_status,source_type&score_date=eq." + date + "&verification_status=eq.verified&total_points=gt.0&order=total_points.desc&limit=500");
     const creators = await vxLiveRewardsGetBackstageCreators(env, (Array.isArray(rows) ? rows : []).map(x => x.creator_id));
     const byId = new Map(creators.map(x => [String(x.id), x]));
     const leaderboard = (Array.isArray(rows) ? rows : []).filter(x => byId.has(String(x.creator_id))).map(x => ({
