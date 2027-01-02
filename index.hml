@@ -4482,7 +4482,7 @@ async function publishVortyxLiveRewardsDaily(env, scheduledTime = Date.now()) {
   if (!chatId || !getTelegramToken(env)) return { skipped: true, reason: "telegram_group_or_bot_not_configured" };
   const existing = await supabaseRequest(env, "vortyx_live_rewards_telegram_publications?select=status,message_id,attempts&score_date=eq." + date + "&limit=1");
   if (Array.isArray(existing) && existing[0]?.status === "published") return { skipped: true, reason: "already_published", date };
-  const scores = await supabaseRequest(env, "vortyx_live_rewards_daily_scores?select=creator_id,live_minutes,diamonds,total_points&score_date=eq." + date + "&verification_status=eq.verified&order=total_points.desc&limit=500");
+  const scores = await supabaseRequest(env, "vortyx_live_rewards_daily_scores?select=creator_id,live_minutes,diamonds,total_points&score_date=eq." + date + "&verification_status=eq.verified&total_points=gt.0&order=total_points.desc&limit=500");
   const creators = await vxLiveRewardsGetBackstageCreators(env, (Array.isArray(scores) ? scores : []).map(x => x.creator_id));
   const byId = new Map(creators.map(x => [String(x.id), x]));
   const leaderboard = (Array.isArray(scores) ? scores : []).filter(x => byId.has(String(x.creator_id)))
