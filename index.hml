@@ -4304,7 +4304,7 @@ async function vxLiveRewardsAdminIdentity(request, env) {
   const user = await response.json();
   const userId = String(user?.id || "");
   if (!userId) return { error: "Utilizator neidentificat.", status: 401 };
-  const profiles = await supabaseRequest(env, "profiles?id=eq." + encodeURIComponent(userId) + "&select=role,user_role&limit=1");
+  const profiles = await supabaseRequest(env, "profiles?id=eq." + encodeURIComponent(userId) + "&select=role&limit=1");
   const profile = Array.isArray(profiles) ? profiles[0] : null;
   const role = String(profile?.role || profile?.user_role || "").toLowerCase().trim();
   if (!["admin", "administrator", "owner"].includes(role)) return { error: "Doar administratorii pot importa sau consulta punctajele VORTYX LIVE REWARDS.", status: 403 };
